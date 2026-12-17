@@ -20,7 +20,7 @@ var (
 
 type Conn interface {
 	SendMessage(message []byte) error
-	SetDownloading(active bool) error
+	SetDownloading(active bool)
 }
 
 type Capabilities struct {
@@ -111,6 +111,15 @@ func (m *Manager) Close(err error) {
 	}
 }
 
+func (m *Manager) Cancel(id uint32) {
+	m.access.Lock()
+	transfer := m.transfers[id]
+	m.access.Unlock()
+	if transfer != nil {
+		go transfer.Cancel()
+	}
+}
+
 func (m *Manager) register(transfer *Transfer) error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -128,8 +137,9 @@ func (m *Manager) register(transfer *Transfer) error {
 		m.nextSession++
 	}
 	transfer.session = m.nextSession
+	transfer.progress.TransferID = transfer.session
 	m.transfers[transfer.session] = transfer
-	if transfer.direction == FromMac {
+	if transfer.direction == fromMac {
 		m.downloads++
 	}
 	return nil
@@ -139,12 +149,12 @@ func (m *Manager) unregister(transfer *Transfer) {
 	m.access.Lock()
 	if m.transfers[transfer.session] == transfer {
 		delete(m.transfers, transfer.session)
-		if transfer.direction == FromMac {
+		if transfer.direction == fromMac {
 			m.downloads--
 		}
 	}
 	m.access.Unlock()
-	if transfer.direction == FromMac {
+	if transfer.direction == fromMac {
 		m.updatePacing()
 	}
 }

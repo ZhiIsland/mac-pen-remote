@@ -1,41 +1,21 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-import java.io.ByteArrayInputStream
-import java.io.FileInputStream
 import java.util.Base64
 import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.kotlin.plugin.parcelize")
     id("com.google.devtools.ksp")
     id("com.diffplug.spotless")
+    id("com.github.triplet.play")
 }
 
-fun getProps(propName: String): String {
-    val propsInEnv = System.getenv("LOCAL_PROPERTIES")
-    if (propsInEnv != null) {
-        val props = Properties()
-        props.load(ByteArrayInputStream(Base64.getDecoder().decode(propsInEnv)))
-        val value = props.getProperty(propName)
-        if (value != null) {
-            return value
-        }
-    }
-    val propsFile = rootProject.file("local.properties")
-    if (propsFile.exists()) {
-        val props = Properties()
-        props.load(FileInputStream(propsFile))
-        val value = props.getProperty(propName)
-        if (value != null) {
-            return value
-        }
-    }
-    return ""
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    System.getenv("LOCAL_PROPERTIES")?.let { load(Base64.getDecoder().decode(it).inputStream()) }
 }
+val keystorePassword: String = localProperties.getProperty("KEYSTORE_PASS", "")
 
 android {
     namespace = "io.nekohasekai.screensharing"
@@ -45,43 +25,45 @@ android {
         applicationId = "io.github.zhiisland.macpenremote"
         minSdk = 24
         targetSdk = 37
-        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 4
-        versionName = providers.gradleProperty("versionName").orNull ?: "1.0.1-pen.4"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 5
+        versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0-pen.5"
         base.archivesName.set("MacPenRemote")
+        buildConfigField("boolean", "DEMO", "false")
     }
 
     splits {
         abi {
-            isEnable = true
+            isEnable = gradle.startParameter.taskNames.none { it.contains("bundle", ignoreCase = true) }
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = true
         }
     }
 
-    ksp {
-        arg("room.generateKotlin", "true")
-    }
-
     signingConfigs {
         create("release") {
             storeFile = file("release.keystore")
-            storePassword = getProps("KEYSTORE_PASS")
-            keyAlias = getProps("ALIAS_NAME")
-            keyPassword = getProps("ALIAS_PASS")
+            storePassword = keystorePassword
+            keyAlias = localProperties.getProperty("ALIAS_NAME", "")
+            keyPassword = localProperties.getProperty("ALIAS_PASS", "")
         }
     }
 
     buildTypes {
         debug {
-            if (getProps("KEYSTORE_PASS").isNotEmpty()) {
+            if (keystorePassword.isNotEmpty()) {
                 signingConfig = signingConfigs.getByName("release")
             }
+        }
+        create("demo") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "DEMO", "true")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.getByName("release")
             vcsInfo.include = false
         }
@@ -104,6 +86,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -117,11 +100,13 @@ android {
     }
 }
 
-tasks.withType<KotlinCompile>().configureEach {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-        freeCompilerArgs.addAll("-Xcontext-parameters", "-Xwhen-guards")
-    }
+ksp {
+    arg("room.generateKotlin", "true")
+}
+
+play {
+    track.set("internal")
+    rootProject.file("service-account-credentials.json").takeIf { it.exists() }?.let { serviceAccountCredentials.set(it) }
 }
 
 dependencies {

@@ -23,7 +23,7 @@ enum ShortcutGroup: CaseIterable, Identifiable {
     }
 
     var actions: [ShortcutAction] {
-        ShortcutAction.allCases.filter { $0.group == self }
+        ShortcutAction.allCases.filter { $0.group == self && $0.isOffered }
     }
 }
 
@@ -31,7 +31,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case newConnection, disconnect
     case syncClipboard, receiveClipboard, sendClipboard
     #if os(macOS)
-    case viewAsIcons, viewAsList
+    case viewAsIcons, viewAsList, fullScreen
     #endif
     case zoomMode, actualSize
     case display1, display2, display3, display4, display5, display6, display7, display8, allDisplays
@@ -86,6 +86,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         }
     }
 
+    var isOffered: Bool {
+        #if os(macOS)
+        if self == .fullScreen { return AppSettings.offersFullScreen }
+        #endif
+        return true
+    }
+
     var title: String {
         switch self {
         case .newConnection: return String(localized: "New Connection")
@@ -96,6 +103,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         #if os(macOS)
         case .viewAsIcons: return String(localized: "View as Icons")
         case .viewAsList: return String(localized: "View as List")
+        case .fullScreen: return String(localized: "Full Screen")
         #endif
         case .zoomMode: return String(localized: "Zoom Mode")
         case .actualSize: return String(localized: "Zoom to Fit / Actual Size")
@@ -202,7 +210,7 @@ struct KeyShortcut: Codable, Hashable {
         add("return", "↩", title: String(localized: "Return"), pc: "Enter", .returnKey, equivalent: .return)
         add("tab", "⇥", title: String(localized: "Tab"), pc: "Tab", .tab, equivalent: .tab)
         add("space", String(localized: "Space"), pc: "Space", .space, equivalent: .space)
-        add("delete", "⌫", title: String(localized: "Delete"), pc: "Backspace", .backspace, equivalent: .delete)
+        add("delete", "⌫", title: String(localized: "Delete Key", defaultValue: "Delete"), pc: "Backspace", .backspace, equivalent: .delete)
         add("deleteForward", "⌦", title: String(localized: "Forward Delete"), pc: "Delete", .forwardDelete, equivalent: .deleteForward)
         add("escape", "⎋", title: String(localized: "Escape"), pc: "Esc", .escape, equivalent: .escape)
         add("insert", "Insert", .insert, for: [.pc], standalone: true)
@@ -225,7 +233,7 @@ struct KeyShortcut: Codable, Hashable {
                 "f\(number)", "F\(number)", .function(number), for: number <= 20 ? [.apple, .pc] : [.pc],
                 equivalent: equivalent ? KeyEquivalent(Character(Unicode.Scalar(0xF703 + UInt32(number))!)) : nil, standalone: true)
         }
-        add("numLock", "⌧", title: String(localized: "Clear"), pc: "Num Lock", MacKey(keyCode: 71, keysym: Keysym.numLock))
+        add("numLock", "⌧", title: String(localized: "Clear Key", defaultValue: "Clear"), pc: "Num Lock", MacKey(keyCode: 71, keysym: Keysym.numLock))
         for (digit, keyCode) in [82, 83, 84, 85, 86, 87, 88, 89, 91, 92].enumerated() {
             let title = String(localized: "Keypad \(String(digit))")
             add("keypad\(digit)", title, pc: "Numpad \(digit)", MacKey(keyCode: UInt16(keyCode), keysym: Keysym.keypad(digit)))
@@ -361,11 +369,7 @@ struct KeyShortcut: Codable, Hashable {
 
     #if os(iOS)
     init?(key press: UIKey) {
-        var modifiers: EventModifiers = []
-        if press.modifierFlags.contains(.control) { modifiers.insert(.control) }
-        if press.modifierFlags.contains(.alternate) { modifiers.insert(.option) }
-        if press.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if press.modifierFlags.contains(.command) { modifiers.insert(.command) }
+        let modifiers = EventModifiers(press.modifierFlags)
         if let name = Self.usageNames[press.keyCode] {
             self.init(key: name, modifiers: modifiers)
         } else {
@@ -394,7 +398,15 @@ extension EventModifiers {
         return symbols
     }
 
-    #if os(macOS)
+    #if os(iOS)
+    init(_ flags: UIKeyModifierFlags) {
+        self = []
+        if flags.contains(.control) { insert(.control) }
+        if flags.contains(.alternate) { insert(.option) }
+        if flags.contains(.shift) { insert(.shift) }
+        if flags.contains(.command) { insert(.command) }
+    }
+    #else
     init(_ flags: NSEvent.ModifierFlags) {
         self = []
         if flags.contains(.control) { insert(.control) }
@@ -480,6 +492,8 @@ final class KeyShortcuts {
     static let shared = KeyShortcuts()
 
     private static let key = "keyboardShortcuts"
+    private static let automaticMappingKey = "pcAutomaticMapping"
+    private static let modifierMappingsKey = "pcModifierMappings"
 
     private static func mappingsKey(_ target: MappingTarget) -> String {
         switch target {
@@ -490,6 +504,16 @@ final class KeyShortcuts {
 
     private var assigned: [String: KeyShortcut]
     private var mappings: [MappingTarget: [KeyMapping]]
+    private var modifierMappings: [ModifierKey: ModifierKey]
+    var automaticMapping: Bool {
+        didSet {
+            if automaticMapping {
+                store.remove(Self.automaticMappingKey)
+            } else {
+                store.set(false, for: Self.automaticMappingKey)
+            }
+        }
+    }
     var isRecording = false
 
     #if os(macOS)
@@ -503,6 +527,8 @@ final class KeyShortcuts {
 
     init() {
         assigned = store.value([String: KeyShortcut].self, for: Self.key) ?? [:]
+        automaticMapping = store.value(Bool.self, for: Self.automaticMappingKey) ?? true
+        modifierMappings = store.value([ModifierKey: ModifierKey].self, for: Self.modifierMappingsKey) ?? [:]
         mappings = Dictionary(uniqueKeysWithValues: MappingTarget.allCases.map { [store] target in
             (target, store.value([KeyMapping].self, for: Self.mappingsKey(target)) ?? [])
         })
@@ -515,7 +541,21 @@ final class KeyShortcuts {
         #if os(macOS)
         if pointerRelease != Self.defaultPointerRelease { return true }
         #endif
-        return !assigned.isEmpty || mappings.values.contains { !$0.isEmpty }
+        return !automaticMapping || !modifierMappings.isEmpty || !assigned.isEmpty || mappings.values.contains { !$0.isEmpty }
+    }
+
+    subscript(modifier source: ModifierKey) -> ModifierKey {
+        get { modifierMappings[source] ?? source }
+        set {
+            let previous = self[modifier: source]
+            guard previous != newValue,
+                  let other = ModifierKey.allCases.first(where: { self[modifier: $0] == newValue }) else { return }
+            var updated = modifierMappings
+            updated[source] = newValue
+            updated[other] = previous
+            modifierMappings = updated.filter { $0.key != $0.value }
+            store.set(modifierMappings, for: Self.modifierMappingsKey)
+        }
     }
 
     func shortcut(for action: ShortcutAction) -> KeyShortcut? {
@@ -524,7 +564,7 @@ final class KeyShortcuts {
 
     func action(using shortcut: KeyShortcut) -> ShortcutAction? {
         let assigned = assigned
-        return ShortcutAction.allCases.first { assigned[$0.rawValue] == shortcut }
+        return ShortcutAction.allCases.first { $0.isOffered && assigned[$0.rawValue] == shortcut }
     }
 
     func set(_ shortcut: KeyShortcut?, for action: ShortcutAction) {
@@ -565,6 +605,9 @@ final class KeyShortcuts {
     }
 
     func restoreDefaults() {
+        automaticMapping = true
+        modifierMappings = [:]
+        store.remove(Self.modifierMappingsKey)
         assigned = [:]
         store.remove(Self.key)
         for target in MappingTarget.allCases {
@@ -610,12 +653,7 @@ final class KeyShortcuts {
 
     func passthroughKeyCommands(includingAssigned: Bool) -> [UIKeyCommand] {
         Self.swiftUIConsumed.compactMap { input, flags in
-            var modifiers: EventModifiers = []
-            if flags.contains(.control) { modifiers.insert(.control) }
-            if flags.contains(.alternate) { modifiers.insert(.option) }
-            if flags.contains(.shift) { modifiers.insert(.shift) }
-            if flags.contains(.command) { modifiers.insert(.command) }
-            guard includingAssigned || action(using: KeyShortcut(key: input, modifiers: modifiers)) == nil else { return nil }
+            guard includingAssigned || action(using: KeyShortcut(key: input, modifiers: EventModifiers(flags))) == nil else { return nil }
             let command = UIKeyCommand(input: input, modifierFlags: flags, action: NSSelectorFromString("passKeyThrough:"))
             command.wantsPriorityOverSystemBehavior = true
             return command

@@ -10,12 +10,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.app.MessageError
-import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
@@ -141,8 +137,7 @@ class AudioPlayer(
     private fun play() {
         if (started) return
         try {
-            val playback = makePlayback()
-            this.playback = playback
+            playback = makePlayback()
             started = true
             stopWhenQuiet()
         } catch (error: Exception) {
@@ -174,7 +169,6 @@ class AudioPlayer(
             .setBufferSizeInBytes(max(minimum, 4 * burst * outputChannels * Float.SIZE_BYTES))
             .build()
         try {
-            if (track.state != AudioTrack.STATE_INITIALIZED) throw MessageError("AudioTrack can't play $name")
             track.setBufferSizeInFrames(min(2 * burst, track.bufferCapacityInFrames))
             return Playback(track, burst).also { it.start() }
         } catch (error: Exception) {
@@ -371,6 +365,10 @@ class AudioPlayer(
                 codec.configure(decoderFormat, null, null, 0)
                 codec.start()
             } catch (resetError: Exception) {
+                released = true
+                codec.release()
+                halt()
+                failed(MessageError("MediaCodec can't restart the $name decoder: ${resetError.message}"))
             }
             null
         }
@@ -393,9 +391,10 @@ class AudioPlayer(
     private fun decodeCompressed(codec: MediaCodec, data: ByteArray): PcmBuffer? {
         val input = codec.dequeueInputBuffer(DECODER_TIMEOUT)
         if (input < 0) return null
-        val buffer = codec.getInputBuffer(input) ?: return null
-        buffer.clear()
-        buffer.put(data)
+        codec.getInputBuffer(input)!!.apply {
+            clear()
+            put(data)
+        }
         codec.queueInputBuffer(input, 0, data.size, inputTime, 0)
         inputTime += (packetFrames * 1_000_000.0 / sampleRate).toLong()
         var frames = 0
@@ -411,9 +410,8 @@ class AudioPlayer(
                         outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == MediaAudioFormat.ENCODING_PCM_FLOAT
                 }
                 index >= 0 -> {
-                    val decoded = codec.getOutputBuffer(index)
-                    if (decoded != null && info.size > 0) {
-                        frames = append(decoded, frames)
+                    if (info.size > 0) {
+                        frames = append(codec.getOutputBuffer(index)!!, frames)
                         timeout = 0
                     }
                     codec.releaseOutputBuffer(index, false)
@@ -562,8 +560,7 @@ class AudioPlayer(
     }
 }
 
-class AudioRing(channels: Int, frames: Int) {
-    val channels = max(1, channels)
+private class AudioRing(val channels: Int, frames: Int) {
     private val capacity: Int
     private val mask: Long
     private val samples: FloatArray
@@ -579,15 +576,14 @@ class AudioRing(channels: Int, frames: Int) {
         }
         this.capacity = capacity
         mask = (capacity - 1).toLong()
-        samples = FloatArray(this.channels * capacity)
+        samples = FloatArray(channels * capacity)
     }
 
     fun write(source: Array<FloatArray>, frames: Int): Boolean {
-        if (frames <= 0 || source.isEmpty()) return true
         val end = written.get()
         if (end + frames - read.get() > capacity - HISTORY) return false
         for (channel in 0 until channels) {
-            val from = source[min(channel, source.size - 1)]
+            val from = source[channel]
             val base = channel * capacity
             var done = 0
             var offset = (end and mask).toInt()
@@ -609,7 +605,7 @@ class AudioRing(channels: Int, frames: Int) {
     }
 }
 
-class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
+private class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
     private val fadeFrames = fadeFrames(sampleRate)
     private val skipFrames = SKIP_THRESHOLD * sampleRate
     private var position = 0L
@@ -619,7 +615,7 @@ class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
     private var smoothedSlack = 0.0
     private var adjusting = false
 
-    fun render(count: Int, output: FloatArray, channels: Int): Boolean {
+    fun render(count: Int, output: FloatArray, channels: Int) {
         if (ring.flushRequested.getAndSet(false)) {
             position = ring.written.get()
             phase = 0.0
@@ -632,8 +628,8 @@ class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
         var slack = (written - position).toDouble() - phase - count - reserve
         if (!playing) {
             if (slack < target) {
-                silence(output, channels, 0, count)
-                return true
+                output.fill(0f, 0, count * channels)
+                return
             }
             if (slack - target > skipFrames) {
                 val skipped = (slack - target).toLong()
@@ -690,14 +686,13 @@ class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
                 index += skip
             }
         }
-        silence(output, channels, frames, count)
+        output.fill(0f, frames * channels, count * channels)
         position = index
         phase = fraction
         ring.read.set(position)
         if (runningDry) {
             playing = false
         }
-        return frames == 0
     }
 
     private fun interpolate(channel: Int, index: Long, phase: Double): Float {
@@ -708,11 +703,6 @@ class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
         val d = ring.sample(channel, index + 2)
         val t = phase.toFloat()
         return b + 0.5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))
-    }
-
-    private fun silence(output: FloatArray, channels: Int, start: Int, end: Int) {
-        if (start >= end) return
-        output.fill(0f, start * channels, end * channels)
     }
 
     companion object {
@@ -727,18 +717,5 @@ class AudioOutput(private val ring: AudioRing, private val sampleRate: Double) {
         private const val SKIP_THRESHOLD = 0.08
 
         fun fadeFrames(sampleRate: Double): Int = max(1, Math.round(FADE_DURATION * sampleRate).toInt())
-    }
-}
-
-object RemoteAudioSession {
-    var recorders by mutableIntStateOf(0)
-        private set
-
-    fun beginRecording() {
-        App.scope.launch { recorders += 1 }
-    }
-
-    fun endRecording() {
-        App.scope.launch { recorders -= 1 }
     }
 }

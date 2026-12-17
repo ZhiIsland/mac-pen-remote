@@ -56,10 +56,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
+import io.nekohasekai.screensharing.app.AlertHost
 import io.nekohasekai.screensharing.app.AlertState
 import io.nekohasekai.screensharing.app.ListGroup
 import io.nekohasekai.screensharing.app.PageScaffold
 import io.nekohasekai.screensharing.app.SectionHeader
+import io.nekohasekai.screensharing.app.contextMenuGestures
 import io.nekohasekai.screensharing.app.groupItemColors
 import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.model.CursorStyle
@@ -88,7 +90,7 @@ internal fun CursorStyleView(navigationIcon: @Composable () -> Unit) {
                 }
             }
             failure?.let { (name, error) ->
-                alert = AlertState.failure(resources.getString(R.string.settings_couldnt_import, name), error)
+                alert = AlertState.failure(resources.getString(R.string.settings_import_failed), name, error)
             }
         }
     }
@@ -97,7 +99,7 @@ internal fun CursorStyleView(navigationIcon: @Composable () -> Unit) {
         try {
             CursorThemeStore.delete(theme)
         } catch (error: Exception) {
-            alert = AlertState.failure(resources.getString(R.string.settings_couldnt_delete, theme.name), error)
+            alert = AlertState.failure(resources.getString(R.string.delete_failed), error)
         }
     }
 
@@ -154,7 +156,7 @@ internal fun CursorStyleView(navigationIcon: @Composable () -> Unit) {
             }
         }
     }
-    AlertStateDialog(alert) { alert = null }
+    AlertHost(alert) { alert = null }
 }
 
 @Composable

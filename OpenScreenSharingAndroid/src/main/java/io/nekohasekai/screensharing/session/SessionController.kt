@@ -11,11 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -25,11 +23,13 @@ import androidx.compose.ui.geometry.Size
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
 import io.nekohasekai.screensharing.app.AlertState
-import io.nekohasekai.screensharing.app.ContinuedTask
 import io.nekohasekai.screensharing.app.MessageError
 import io.nekohasekai.screensharing.app.RuntimePermission
+import io.nekohasekai.screensharing.demo.Demo
 import io.nekohasekai.screensharing.model.AppDirectory
 import io.nekohasekai.screensharing.model.AppSettings
+import io.nekohasekai.screensharing.model.ComputerAddress
+import io.nekohasekai.screensharing.model.ComputerEndpoint
 import io.nekohasekai.screensharing.model.ComputerStore
 import io.nekohasekai.screensharing.model.ConnectionRecord
 import io.nekohasekai.screensharing.model.CursorStyle
@@ -46,10 +46,6 @@ import io.nekohasekai.screensharing.model.PenMenuAction
 import io.nekohasekai.screensharing.model.QuickInput
 import io.nekohasekai.screensharing.model.RemoteProtocol
 import io.nekohasekai.screensharing.model.SessionQuality
-import io.nekohasekai.screensharing.sessionui.RemoteScreenController
-import io.nekohasekai.screensharing.sessionui.RemoteScreenSurface
-import io.nekohasekai.screensharing.sessionui.ScreenObstructions
-import io.nekohasekai.screensharing.sessionui.SessionActivity
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,12 +62,6 @@ import java.util.UUID
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
-
-data class Letterbox(
-    val left: Rect,
-    val top: Rect,
-    val topBetweenCorners: Rect?,
-)
 
 data class CredentialPrompt(
     val form: Form,
@@ -127,44 +117,6 @@ class RemoteDragOffer(
     val image: Bitmap?,
 )
 
-class TransferProgress {
-    var totalUnitCount by mutableLongStateOf(0L)
-        internal set
-    var completedUnitCount by mutableLongStateOf(0L)
-        internal set
-    var isCancelled = false
-        private set
-    internal var cancellationHandler: (() -> Unit)? = null
-        set(value) {
-            field = value
-            if (isCancelled) value?.invoke()
-        }
-
-    fun cancel() {
-        if (isCancelled) return
-        isCancelled = true
-        cancellationHandler?.invoke()
-    }
-}
-
-val FileTransferError.summary: String
-    get() =
-        App.instance.getString(
-            when (kind) {
-                FileTransferError.Kind.Cancelled -> R.string.session_transfer_canceled
-                FileTransferError.Kind.NotAllowed -> R.string.session_transfer_not_allowed
-                FileTransferError.Kind.NotFound -> R.string.session_transfer_not_found
-                FileTransferError.Kind.NotWritable -> R.string.session_transfer_not_writable
-                FileTransferError.Kind.DiskFull -> R.string.session_transfer_disk_full
-                FileTransferError.Kind.Permission -> R.string.session_transfer_permission
-                FileTransferError.Kind.Local -> R.string.session_transfer_local
-                FileTransferError.Kind.Connection -> R.string.session_transfer_connection
-                FileTransferError.Kind.ObserveOnly -> R.string.session_transfer_observe_only
-                FileTransferError.Kind.Unsupported -> R.string.session_transfer_unsupported
-                FileTransferError.Kind.Failed -> R.string.session_transfer_failed
-            },
-        )
-
 private data class KeyboardSourceRequest(
     val id: String,
     val step: Step,
@@ -181,7 +133,8 @@ private val mainHandler = Handler(Looper.getMainLooper())
 
 class SessionController(
     val route: SessionRoute,
-) : RemoteScreenController {
+    val contentIntent: Intent,
+) {
     enum class DropTarget {
         Desktop,
         Pointer,
@@ -199,7 +152,6 @@ class SessionController(
 
     private class PromisedFile(
         val folder: File,
-        val progress: TransferProgress,
         val completion: (Result<File>) -> Unit,
     )
 
@@ -211,7 +163,7 @@ class SessionController(
 
     val title: String = route.name
     private var phaseState: SessionPhase by mutableStateOf(SessionPhase.Idle)
-    final override var phase: SessionPhase
+    var phase: SessionPhase
         get() = phaseState
         private set(value) {
             phaseState = value
@@ -232,38 +184,36 @@ class SessionController(
     private var networkConfiguration: NetworkConfiguration by mutableStateOf(NetworkConfiguration())
     var clipboardSharing: Boolean by mutableStateOf(true)
         private set
-    final override var info: SessionInfo by mutableStateOf(SessionInfo.of(route.remoteProtocol, route.knownPlatform))
+    var info: SessionInfo by mutableStateOf(SessionInfo.of(route.remoteProtocol, route.knownPlatform))
         internal set
     private var keyboardSources: List<MacInputSource> = emptyList()
     private var keyboardSourceID: String? = null
     private var secureInput = false
-    final override var imageSize: Size by mutableStateOf(Size.Zero)
+    var imageSize: Size by mutableStateOf(Size.Zero)
         private set
     var picture: ScreenPicture by mutableStateOf(ScreenPicture.None)
         private set
     var isVideo: Boolean by mutableStateOf(false)
         private set
-    final override var resolutionScale: Double by mutableStateOf(VirtualDisplayMode.DEFAULT_RESOLUTION_SCALE)
+    var resolutionScale: Double by mutableStateOf(VirtualDisplayMode.DEFAULT_RESOLUTION_SCALE)
         private set
     var hdrEnabled: Boolean by mutableStateOf(false)
         private set
-    override var displaySupportsHDR: Boolean by mutableStateOf(false)
+    private var hdrPreference = false
+    var displaySupportsHDR: Boolean by mutableStateOf(false)
     var receivesAudio: Boolean by mutableStateOf(true)
         private set
     var sendsAudio: Boolean by mutableStateOf(false)
         private set
-    override var scaleMode: ScaleMode by mutableStateOf(ScaleMode.Fit)
+    var scaleMode: ScaleMode by mutableStateOf(ScaleMode.Fit)
     var isFullScreen: Boolean by mutableStateOf(false)
     var isToolbarVisible: Boolean by mutableStateOf(false)
     var isToolbarDocked: Boolean by mutableStateOf(false)
-    var letterbox: Letterbox? by mutableStateOf(null)
-    var debugInfoObstructions: ScreenObstructions? by mutableStateOf(null)
     var isPointerLockOn: Boolean by mutableStateOf(false)
         private set
     var isNativeTouchOn: Boolean by mutableStateOf(SessionMemory.defaultUsesNativeTouch)
         private set
     var isZoomModeOn: Boolean by mutableStateOf(false)
-        private set
     private var isPointerLockedState: Boolean by mutableStateOf(false)
     var isPointerLocked: Boolean
         get() = isPointerLockedState
@@ -273,9 +223,7 @@ class SessionController(
         }
     var isSystemPointerOverPicture: Boolean by mutableStateOf(false)
     var isKeyboardVisible: Boolean by mutableStateOf(false)
-        private set
     var usesHardwareKeyboard: Boolean by mutableStateOf(false)
-        private set
     var stickyModifiers: Set<ModifierKey> by mutableStateOf(emptySet())
     var lockedModifiers: Set<ModifierKey> by mutableStateOf(emptySet())
         private set
@@ -287,6 +235,7 @@ class SessionController(
     var alert: AlertState? by mutableStateOf(null)
     var notice: SessionNotice? by mutableStateOf(null)
     var microphonePermission: RuntimePermission.Requester? = null
+    var notificationsPermission: RuntimePermission.Requester? = null
     var isClosing: Boolean by mutableStateOf(false)
         private set
     var dropTarget: DropTarget? by mutableStateOf(null)
@@ -306,15 +255,29 @@ class SessionController(
     private var reportedClipboardNotRestored = false
     private var readingClipboard = false
 
-    final override val pipeline = DisplayPipeline()
-    override var screen: RemoteScreenSurface? = null
-    var toolbarHandleFrame: Rect? by mutableStateOf(null)
+    val pipeline = DisplayPipeline()
+    var screen: RemoteScreenHost? = null
+    var isToolbarStashed: Boolean by mutableStateOf(false)
+    var isPointerNearToolbarHandle: Boolean by mutableStateOf(false)
+    private val toolbarHandleFrameState = mutableStateOf<Rect?>(null)
+    var toolbarHandleFrame: Rect?
+        get() = toolbarHandleFrameState.value
+        set(value) {
+            toolbarHandleFrameState.value = value
+            if (value == null || activeSystemPointerLocation != null) {
+                refreshPointerNearToolbarHandle()
+            }
+        }
     var toolbarBarFrame: Rect? by mutableStateOf(null)
     var lastSystemPointerLocation: Offset? by mutableStateOf(null)
+    private var activeSystemPointerLocation: Offset? = null
+    private var wokenToolbarHandleFrame: Rect? = null
     private var pointerLockHasLocked: Boolean by mutableStateOf(false)
     var onClose: () -> Unit = {}
 
-    private var session: LibsharingRemoteSession? = null
+    private var session: RemoteSession? = null
+    private val connectedSession: RemoteSession
+        get() = session ?: throw MessageError(App.instance.getString(R.string.not_connected))
     private var sink: SessionEventSink? = null
     private var dragID: Long? = null
     private val drops = HashMap<Long, DropDelivery>()
@@ -337,7 +300,7 @@ class SessionController(
     private val highPerformancePictureTimeout = FirstPictureWatchdog(App.scope)
     private var fellBackToStandard = false
     private var keyboardType = MacKeyboardType.Ansi
-    final override var pointerPosition: Offset = Offset.Zero
+    var pointerPosition: Offset = Offset.Zero
         private set
     var pointerButtons: PointerButtons = PointerButtons.None
         private set
@@ -359,9 +322,10 @@ class SessionController(
     private var screenSize = Size.Zero
     private var screenRefreshRate = 60
     private val virtualDisplayRequests = VirtualDisplayRequests()
-    final override var sceneInBackground = false
+    var sceneInBackground = false
         private set
     private var keepsAlive = false
+    private var reversesScrolling = false
     private var screenVisible = true
     var hasWindowFocus = false
     private var activeWhenBackgrounded = false
@@ -369,7 +333,6 @@ class SessionController(
     private var transferTask: ContinuedTask? = null
     private var transferTaskIDs: Set<Long> = emptySet()
     private var reconnectsOnReturn = false
-    private var restartsHighPerformanceOnReturn = false
     private var hasConnected = false
     private var cursorAssets: MacCursorAssets? = null
     private var cursorAssetsAttempted = false
@@ -381,7 +344,9 @@ class SessionController(
     private var restoresDisplay = false
     private var assistCursorShown = false
     private var highPerformanceStartPending = false
-    internal var awaitsDisplayArea by mutableStateOf(false)
+    private var awaitsDisplayArea by mutableStateOf(false)
+    private var awaitsPermissions by mutableStateOf(false)
+    private var permissionsTask: Job? = null
     private var awaitsVirtualDisplay = false
         set(value) {
             field = value
@@ -398,6 +363,7 @@ class SessionController(
     private var isScrollGliding = false
 
     private var server: ServerAuthentication? = route.server
+    private var activeAddress: ComputerAddress = route.address
     private var probeTask: Job? = null
     private var trustedFingerprint = ""
     private var allowsUnverifiedLogin = false
@@ -453,51 +419,76 @@ class SessionController(
         failure: SessionFailure? = null,
     ) {
         phase = SessionPhase.Connecting
-        server?.let {
-            presentCredentialPrompt(it, username, failure)
+        val endpoints =
+            computerID?.let { ComputerStore.computer(it) }?.endpoints
+                ?: listOf(ComputerEndpoint(address = route.address, networkConfiguration = networkConfiguration))
+        val knownServer = server
+        if (knownServer != null && (failure != null || endpoints.size == 1)) {
+            if (failure == null) {
+                activeAddress = endpoints[0].address
+                networkConfiguration = endpoints[0].networkConfiguration
+            }
+            presentCredentialPrompt(
+                knownServer,
+                ComputerEndpoint(address = activeAddress, networkConfiguration = networkConfiguration),
+                username,
+                failure,
+            )
             return
         }
-        val route = route
+        resolveEndpoint(endpoints) { endpoint, authentication ->
+            presentCredentialPrompt(authentication, endpoint, username, failure)
+        }
+    }
+
+    private fun resolveEndpoint(endpoints: List<ComputerEndpoint>, then: (ComputerEndpoint, ServerAuthentication) -> Unit) {
+        val remoteProtocol = route.remoteProtocol
+        val trusted = trustedFingerprint
+        probeTask?.cancel()
         probeTask =
             App.scope.launch(Dispatchers.Main) {
-                val result = ServerProber.probe(route.host, route.port, route.remoteProtocol)
+                val result = ServerProber.resolveRoute(endpoints, remoteProtocol, trusted)
                 if (!isActive) return@launch
                 probeTask = null
-                if (phase != SessionPhase.Connecting) return@launch
                 when (result) {
                     is ProbeResult.Success -> {
+                        activeAddress = result.value.endpoint.address
+                        networkConfiguration = result.value.endpoint.networkConfiguration
                         server = result.value.authentication
-                        presentCredentialPrompt(result.value.authentication, username, failure)
+                        then(result.value.endpoint, result.value.authentication)
                     }
 
-                    is ProbeResult.Failure -> {
-                        phase = SessionPhase.Failed(result.failure)
-                    }
+                    is ProbeResult.Failure -> handle(SessionPhase.Failed(result.failure))
                 }
             }
     }
 
     private fun presentCredentialPrompt(
         server: ServerAuthentication,
+        endpoint: ComputerEndpoint,
         username: String,
         failure: SessionFailure?,
     ) {
         val openCredentials = server.openCredentials
-        val form: CredentialPrompt.Form
         if (openCredentials != null && failure == null) {
-            connect(openCredentials)
-            return
-        } else if (server.account || server.requestPermission) {
-            form = CredentialPrompt.Form.Account(allowsRequest = server.requestPermission)
-        } else if (server.vncPassword) {
-            form = CredentialPrompt.Form.Password
-        } else {
-            phase =
-                SessionPhase.Failed(
-                    SessionFailure(SessionFailure.Kind.Unsupported, "the server offers no sign-in method this app supports"),
-                )
+            connect(openCredentials, resolvedEndpoint = endpoint)
             return
         }
+        val form =
+            when {
+                server.account || server.requestPermission -> {
+                    CredentialPrompt.Form.Account(allowsRequest = server.requestPermission)
+                }
+
+                server.vncPassword -> {
+                    CredentialPrompt.Form.Password
+                }
+
+                else -> {
+                    phase = SessionPhase.Failed(SessionFailure(SessionFailure.Kind.Unsupported))
+                    return
+                }
+            }
         credentialPrompt =
             CredentialPrompt(
                 form = form,
@@ -505,7 +496,7 @@ class SessionController(
                 remembers = usedSavedPassword,
                 failed = failure != null,
                 errorMessage = failure?.message ?: "",
-                server = ProbedServer(route.address, route.remoteProtocol, server, trustedFingerprint),
+                server = ProbedServer(endpoint.address, route.remoteProtocol, server, trustedFingerprint),
                 computerID = computerID,
                 allowsUnverifiedLogin = allowsUnverifiedLogin,
             )
@@ -536,6 +527,7 @@ class SessionController(
         clipboardSharing = memory.sharesClipboard
         resolutionScale = memory.resolutionScale
         chosenDisplay = memory.display
+        hdrPreference = memory.usesHDR
         hdrEnabled = memory.usesHDR && DecoderCapabilities.current.supportsHDR
         receivesAudio = memory.receivesAudio
         sendsAudio = memory.sendsAudio
@@ -552,7 +544,7 @@ class SessionController(
                 sharesClipboard = clipboardSharing,
                 resolutionScale = resolutionScale,
                 display = chosenDisplay,
-                usesHDR = hdrEnabled,
+                usesHDR = hdrPreference,
                 receivesAudio = receivesAudio,
                 sendsAudio = sendsAudio,
                 windowSize = windowSize,
@@ -582,7 +574,7 @@ class SessionController(
                     ConnectionRecord(
                         computerID = computerID,
                         name = route.name,
-                        address = route.address,
+                        address = activeAddress,
                         username = credentials.account?.username ?: "",
                         password = passwordUpdate,
                         remoteProtocol = route.remoteProtocol,
@@ -600,7 +592,7 @@ class SessionController(
         try {
             body()
         } catch (error: Exception) {
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_save, title), error)
+            alert = AlertState.failure(App.instance.getString(R.string.save_failed), error)
         }
     }
 
@@ -610,29 +602,50 @@ class SessionController(
         save { ComputerStore.setDevice(device, computerID) }
     }
 
-    private fun connect(credentials: SessionCredentials) {
+    private fun connect(
+        credentials: SessionCredentials,
+        resolvedEndpoint: ComputerEndpoint? = null,
+    ) {
         this.credentials = credentials
         awaitsDisplayArea = false
-        var keepsAlive = false
-        var disablesUDP = false
-        computerID?.let { ComputerStore.computer(it) }?.let { computer ->
-            networkConfiguration = computer.networkConfiguration
-            keepsAlive = computer.keepsAlive
-            disablesUDP = computer.disablesUDP
+        val computer = computerID?.let { ComputerStore.computer(it) }
+        val keepsAlive = computer?.keepsAlive ?: false
+        val disablesUDP = computer?.disablesUDP ?: false
+        reversesScrolling = computer?.reversesScrolling ?: false
+        val endpoints = computer?.endpoints ?: listOf(ComputerEndpoint(address = activeAddress, networkConfiguration = networkConfiguration))
+        val endpoint = resolvedEndpoint ?: endpoints.singleOrNull()
+        if (endpoint != null) {
+            openSession(endpoint, credentials, keepsAlive, disablesUDP)
+            return
         }
-        hdrEnabled = hdrEnabled && networkSupportsHDR
+        hasPicture = false
+        pipeline.holdPicture()
+        if (phase !is SessionPhase.Reconnecting) {
+            phase = SessionPhase.Connecting
+        }
+        resolveEndpoint(endpoints) { endpoint, _ -> openSession(endpoint, credentials, keepsAlive, disablesUDP) }
+    }
+
+    private fun openSession(
+        endpoint: ComputerEndpoint,
+        credentials: SessionCredentials,
+        keepsAlive: Boolean,
+        disablesUDP: Boolean,
+    ) {
+        activeAddress = endpoint.address
+        networkConfiguration = endpoint.networkConfiguration
+        hdrEnabled = hdrPreference && DecoderCapabilities.current.supportsHDR && networkSupportsHDR
         highPerformanceStartPending = usesHighPerformance
         hasPicture = false
-        pipeline.setExpectsVideo(usesHighPerformance)
+        pipeline.setExpectsVideo(usesHighPerformance && Demo.current == null)
         pipeline.setSchedulesPresentation(networkConfiguration.schedulesPresentation)
         val configuration =
             SessionConfiguration(
-                address = route.address,
+                address = activeAddress,
                 remoteProtocol = route.remoteProtocol,
                 platform = route.knownPlatform,
                 trustedFingerprint = trustedFingerprint,
                 allowsUnverifiedLogin = allowsUnverifiedLogin,
-                keyboardLayout = WindowsKeyboardLayout.current,
                 clientName =
                 if (route.remoteProtocol == RemoteProtocol.Rdp ||
                     credentials.username.isEmpty()
@@ -652,14 +665,16 @@ class SessionController(
                 networkConfiguration = networkConfiguration,
                 keepsAlive = keepsAlive,
                 disablesUDP = disablesUDP,
+                cacheName = computerID?.toString().orEmpty(),
             )
         val sink = SessionEventSink(this, pipeline)
-        val session = LibsharingRemoteSession(configuration, sink)
+        val session = Demo.current?.makeSession(this, sink) ?: LibsharingRemoteSession(configuration, sink)
         sink.session = session
         if (sceneInBackground) {
             sink.setSceneInBackground(true)
         }
         this.keepsAlive = keepsAlive
+        transfers = emptyList()
         this.session = session
         this.sink = sink
         updateRemoteWakefulness()
@@ -669,7 +684,9 @@ class SessionController(
         restoresDisplay = chosenDisplay != null
         awaitsResolutionChange = false
         pipeline.holdPicture()
-        phase = SessionPhase.Connecting
+        if (phase !is SessionPhase.Reconnecting) {
+            phase = SessionPhase.Connecting
+        }
         // ScreenSharing configures virtual displays before SetEncodings (ScreenSharing 776.27, macOS 27.0.1 26A434,
         // UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50, -[SSSession stConfigureSession] 0x1cc060514..0x1cc060590).
         if (hdrEnabled) {
@@ -679,7 +696,7 @@ class SessionController(
         virtualDisplayRequests.open()
         requestVirtualDisplay()
         if (usesHighPerformance) {
-            session.startHighPerformanceWithConnection()
+            session.startHighPerformance()
         }
         session.connect()
     }
@@ -687,6 +704,7 @@ class SessionController(
     fun abort() {
         releaseAllKeys()
         isClosing = true
+        permissionsTask?.cancel()
         teardown()
         phase = SessionPhase.Disconnected
         endBackgroundTask()
@@ -737,7 +755,6 @@ class SessionController(
         reconnectTask = null
         probeTask?.cancel()
         probeTask = null
-        restartsHighPerformanceOnReturn = false
         microphoneFormat = null
         updateMicrophone()
         sink?.detach()
@@ -754,6 +771,8 @@ class SessionController(
         pointerButtons = PointerButtons.None
         pointerModifiers = emptySet()
         nativeTouchIDs.clear()
+        remotePointerVisible = true
+        pipeline.setCursorPosition(pointerPosition, true)
         dragID = null
         dropTarget = null
         remoteDragOffer = null
@@ -789,8 +808,6 @@ class SessionController(
         screen?.backgroundStateDidChange()
         val wasActive = activeWhenBackgrounded
         activeWhenBackgrounded = false
-        val restartsHighPerformance = restartsHighPerformanceOnReturn
-        restartsHighPerformanceOnReturn = false
         if (phase == SessionPhase.Connected) {
             if (isVideo) {
                 session?.requestKeyframe()
@@ -798,9 +815,7 @@ class SessionController(
                 session?.requestRefresh()
             }
             if (hasWindowFocus) sendChangedClipboard()
-            if (restartsHighPerformance) {
-                restartHighPerformance()
-            }
+            startHighPerformanceIfDisplayReady()
         } else if (reconnectsOnReturn || (wasActive && brokeInBackground)) {
             reconnectNow()
         }
@@ -830,7 +845,7 @@ class SessionController(
         backgroundTask = null
     }
 
-    fun closeIfSuspending() {
+    internal fun closeIfSuspending() {
         if (!sceneInBackground || !phase.isActive || reconnectsOnReturn || SessionActivityRegistry.keepsAlive ||
             transferTask?.isRunning == true || sink?.keepsAppRunning == true
         ) {
@@ -872,12 +887,6 @@ class SessionController(
         phase = SessionPhase.Reconnecting(1)
     }
 
-    private fun restartHighPerformance() {
-        if (!usesHighPerformance || phase != SessionPhase.Connected || isVideo) return
-        highPerformanceStartPending = true
-        startHighPerformanceIfDisplayReady()
-    }
-
     internal fun handle(phase: SessionPhase) {
         var newPhase = phase
         val reconnecting = this.phase is SessionPhase.Reconnecting
@@ -908,7 +917,10 @@ class SessionController(
                 newPhase = SessionPhase.Failed(SessionFailure(SessionFailure.Kind.ConnectionLost, failure.message))
             }
         }
-        if (newPhase == SessionPhase.Connected && prepareCursorAssets()) return
+        if (newPhase == SessionPhase.Connected) {
+            requestPermissions()
+            if (prepareCursorAssets()) return
+        }
         this.phase = newPhase
         when (newPhase) {
             SessionPhase.Connected -> {
@@ -922,7 +934,7 @@ class SessionController(
                     computerID?.let { computerID -> save { ComputerStore.setTrustedFingerprint(fingerprint, computerID) } }
                     trustedFingerprint = fingerprint
                 }
-                pipeline.setExpectsVideo(usesHighPerformance)
+                pipeline.setExpectsVideo(usesHighPerformance && Demo.current == null)
                 val sendsClipboard =
                     hasWindowFocus &&
                         sendChangedClipboard { sent ->
@@ -947,14 +959,11 @@ class SessionController(
 
             is SessionPhase.Failed -> {
                 releaseAllKeys()
-                if (newPhase.failure.kind == SessionFailure.Kind.AuthenticationFailed) {
-                    when (credentials) {
-                        is SessionCredentials.Account, is SessionCredentials.VncPassword -> {
-                            retry()
-                        }
-
-                        else -> {}
-                    }
+                val credentials = credentials
+                if (newPhase.failure.kind == SessionFailure.Kind.AuthenticationFailed &&
+                    (credentials is SessionCredentials.Account || credentials is SessionCredentials.VncPassword)
+                ) {
+                    retry()
                 }
             }
 
@@ -964,6 +973,27 @@ class SessionController(
 
             else -> {}
         }
+    }
+
+    internal fun awaitDisplayArea() {
+        requestPermissions()
+        awaitsDisplayArea = true
+    }
+
+    private fun requestPermissions() {
+        if (permissionsTask != null || Demo.current != null) return
+        awaitsPermissions = true
+        permissionsTask =
+            App.scope.launch(Dispatchers.Main) {
+                notificationsPermission?.let { SessionActivityRegistry.requestNotifications(it) }
+                if (sendsAudio && microphonePermission?.request() == false) {
+                    sendsAudio = false
+                    rememberState()
+                    alertMicrophoneDenied()
+                    snapshotFlow { alert }.first { it == null }
+                }
+                awaitsPermissions = false
+            }
     }
 
     private fun prepareCursorAssets(): Boolean {
@@ -1000,11 +1030,7 @@ class SessionController(
     }
 
     private fun startHighPerformanceIfDisplayReady() {
-        if (!highPerformanceStartPending || !usesHighPerformance || phase != SessionPhase.Connected ||
-            !virtualDisplayRequests.isIdle
-        ) {
-            return
-        }
+        if (!highPerformanceStartPending || phase != SessionPhase.Connected || sceneInBackground || !virtualDisplayRequests.isIdle) return
         highPerformanceStartPending = false
         session?.startHighPerformance()
     }
@@ -1022,9 +1048,7 @@ class SessionController(
         resized: Boolean,
     ) {
         virtualDisplayRequests.framebufferDidChange(screenWidth, height, resized)
-        if (isVideo != video) {
-            isVideo = video
-        }
+        isVideo = video
     }
 
     private fun handle(
@@ -1089,13 +1113,11 @@ class SessionController(
     }
 
     internal fun handleVideoFailure(failure: MediaFailure) {
-        if (usesHighPerformance && (failure.kind == MediaFailure.Kind.Silent || failure.kind == MediaFailure.Kind.Network) &&
-            sceneInBackground
-        ) {
-            restartsHighPerformanceOnReturn = true
+        if (!usesHighPerformance) return
+        if (sceneInBackground && (failure.kind == MediaFailure.Kind.Silent || failure.kind == MediaFailure.Kind.Network)) {
+            highPerformanceStartPending = true
             return
         }
-        if (!usesHighPerformance) return
         if ((failure.kind == MediaFailure.Kind.Silent || failure.kind == MediaFailure.Kind.Network) && fallbackToStandard()) return
         failHighPerformance(failure)
     }
@@ -1129,12 +1151,13 @@ class SessionController(
     }
 
     private fun failHighPerformance(failure: MediaFailure) {
+        val started = picture != ScreenPicture.None
         releaseAllKeys()
         teardown()
-        phase = SessionPhase.Failed(SessionFailure(SessionFailure.Kind.HighPerformance(failure.kind), failure.message))
+        phase = SessionPhase.Failed(SessionFailure(SessionFailure.Kind.HighPerformance(failure.kind, started), failure.message))
     }
 
-    override fun drawingFailed(error: Throwable) {
+    fun drawingFailed(error: Throwable) {
         credentialPrompt = null
         releaseAllKeys()
         teardown()
@@ -1194,15 +1217,7 @@ class SessionController(
     internal fun handle(event: SessionEvent) {
         when (event) {
             SessionEvent.Bell -> {
-                screen?.performHapticFeedback(
-                    if (Build.VERSION.SDK_INT >=
-                        Build.VERSION_CODES.R
-                    ) {
-                        HapticFeedbackConstants.REJECT
-                    } else {
-                        HapticFeedbackConstants.LONG_PRESS
-                    },
-                )
+                screen?.ringBell()
             }
 
             is SessionEvent.PointerVisible -> {
@@ -1211,13 +1226,13 @@ class SessionController(
             }
 
             is SessionEvent.ClipboardUnreadable -> {
-                alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_receive_clipboard), MessageError(event.message))
+                alert = AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), event.message)
             }
 
             is SessionEvent.ClipboardNotRestored -> {
                 if (reportedClipboardNotRestored) return
                 reportedClipboardNotRestored = true
-                alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_receive_clipboard), MessageError(event.message))
+                alert = AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), event.message)
             }
         }
     }
@@ -1228,8 +1243,7 @@ class SessionController(
         temporary: Boolean,
     ) {
         try {
-            val session = session ?: throw MessageError("not connected")
-            val id = session.uploadFile(file, remoteFolder)
+            val id = connectedSession.uploadFile(file, remoteFolder)
             transfers =
                 transfers +
                 FileTransfer(
@@ -1240,7 +1254,7 @@ class SessionController(
                 )
         } catch (error: Exception) {
             if (temporary) removeTemporary(file)
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_send, file.name), error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_file_transfer_failed), file.name, error)
         }
     }
 
@@ -1345,7 +1359,7 @@ class SessionController(
             if (file != null) {
                 uploadFile(file, "~/Desktop", temporary)
             } else {
-                alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_send, name), error)
+                alert = AlertState.failure(App.instance.getString(R.string.session_file_transfer_failed), name, error)
             }
             return
         }
@@ -1360,14 +1374,14 @@ class SessionController(
                 delivery.waiting.add(file to temporary)
             }
         } else if (!delivery.discards) {
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_send, name), error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_file_transfer_failed), name, error)
         }
         if (delivery.loading == 0 && delivery.isSettled) {
             drops.remove(dragID)
         }
     }
 
-    fun handleDropDestination(
+    internal fun handleDropDestination(
         id: Long,
         path: String,
     ) {
@@ -1403,24 +1417,22 @@ class SessionController(
     fun downloadFile(
         remotePath: String,
         folder: File,
-        progress: TransferProgress,
         completion: (Result<File>) -> Unit,
-    ) {
+    ): (() -> Unit)? {
         val name = remotePath.trimEnd('/').substringAfterLast('/')
+        val session: RemoteSession
         val id =
             try {
-                val session = session ?: throw MessageError("not connected")
+                session = connectedSession
                 session.downloadFile(remotePath, folder)
             } catch (error: Exception) {
-                alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_get, name), error)
+                alert = AlertState.failure(App.instance.getString(R.string.session_file_transfer_failed), name, error)
                 completion(Result.failure(IOException(error)))
-                return
+                return null
             }
         transfers = transfers + FileTransfer(id, FileTransfer.Direction.Download, name)
-        progress.cancellationHandler = {
-            mainHandler.post { session?.cancelTransfer(id) }
-        }
-        promisedFiles[id] = PromisedFile(folder, progress, completion)
+        promisedFiles[id] = PromisedFile(folder, completion)
+        return { session.cancelTransfer(id) }
     }
 
     internal fun handleRemoteDrag(
@@ -1467,22 +1479,20 @@ class SessionController(
             session.cancelRemoteDrag()
         } catch (error: Exception) {
             holdsPointer = false
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_cancel_drag), error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_drag_failed), error)
         }
         release(PointerButtons.Primary)
     }
 
     private fun abandonTransfers() {
-        val interruption = FileTransferError(FileTransferError.Kind.Connection).let { it.copy(message = it.summary) }
-        val abandoned = mutableListOf<FileTransfer>()
-        val updated =
-            transfers.map { transfer ->
-                if (!transfer.isActive) return@map transfer
-                transfer.temporaryFiles.forEach(::removeTemporary)
-                transfer.copy(state = FileTransfer.State.Failed(interruption), temporaryFiles = emptyList()).also { abandoned.add(it) }
-            }
+        val interruption = FileTransferError(FileTransferError.Kind.Connection)
+        val abandoned = transfers.filter { it.isActive }
         if (abandoned.isNotEmpty()) {
-            transfers = updated
+            abandoned.forEach { it.temporaryFiles.forEach(::removeTemporary) }
+            transfers =
+                transfers.map {
+                    if (it.isActive) it.copy(state = FileTransfer.State.Failed(interruption), temporaryFiles = emptyList()) else it
+                }
         }
         for (promised in promisedFiles.values.toList()) {
             promised.completion(Result.failure(interruption))
@@ -1491,22 +1501,14 @@ class SessionController(
         if (isClosing) return
         val transfer = abandoned.firstOrNull() ?: return
         alert =
-            if (abandoned.size == 1) {
-                val failure =
-                    if (transfer.direction ==
-                        FileTransfer.Direction.Upload
-                    ) {
-                        R.string.session_couldnt_send
-                    } else {
-                        R.string.session_couldnt_get
-                    }
-                AlertState.failure(App.instance.getString(failure, transfer.name), interruption)
-            } else {
-                AlertState.failure(
-                    App.instance.getString(R.string.session_couldnt_finish_transferring_files),
-                    MessageError(abandoned.joinToString("\n") { it.name }),
-                )
-            }
+            AlertState(
+                App.instance.getString(R.string.session_file_transfer_failed),
+                if (abandoned.size == 1) {
+                    App.instance.getString(R.string.session_transfer_interrupted, transfer.name)
+                } else {
+                    App.instance.getString(R.string.session_transfer_interrupted_files) + "\n" + abandoned.joinToString("\n") { it.name }
+                },
+            )
     }
 
     private fun updateTransferTask() {
@@ -1514,7 +1516,7 @@ class SessionController(
         val current = running.firstOrNull()
         if (current == null) {
             val task = transferTask ?: return
-            task.finish(transfers.all { it.id !in transferTaskIDs || it.state == FileTransfer.State.Finished })
+            task.finish()
             transferTask = null
             transferTaskIDs = emptySet()
             closeIfSuspending()
@@ -1526,13 +1528,13 @@ class SessionController(
                 current.name,
             )
         val task =
-            transferTask ?: ContinuedTask("transfer").also { task ->
+            transferTask ?: ContinuedTask().also { task ->
                 task.onExpire = {
                     for (transfer in transfers) {
                         if (transfer.isActive) session?.cancelTransfer(transfer.id)
                     }
                 }
-                task.contentIntent = SessionActivity.intent(App.instance, route)
+                task.contentIntent = contentIntent
                 task.submit(activity, title)
                 transferTask = task
             }
@@ -1555,10 +1557,6 @@ class SessionController(
         transferred: Long,
         total: Long,
     ) {
-        promisedFiles[id]?.progress?.let { progress ->
-            progress.totalUnitCount = total
-            progress.completedUnitCount = transferred
-        }
         update(id) { it.copy(transferred = transferred, total = total) }
     }
 
@@ -1567,6 +1565,7 @@ class SessionController(
         name: String?,
         error: FileTransferError?,
     ) {
+        val promised = promisedFiles.remove(id)
         update(id) { transfer ->
             transfer.temporaryFiles.forEach(::removeTemporary)
             transfer.copy(
@@ -1581,7 +1580,7 @@ class SessionController(
                 temporaryFiles = emptyList(),
             )
         }
-        promisedFiles.remove(id)?.let { promised ->
+        if (promised != null) {
             when {
                 error != null -> promised.completion(Result.failure(error))
                 !name.isNullOrEmpty() -> promised.completion(Result.success(File(promised.folder, name)))
@@ -1591,15 +1590,7 @@ class SessionController(
         val transfer = transfers.firstOrNull { it.id == id } ?: return
         val state = transfer.state
         if (state is FileTransfer.State.Failed) {
-            val failure =
-                if (transfer.direction ==
-                    FileTransfer.Direction.Upload
-                ) {
-                    R.string.session_couldnt_send
-                } else {
-                    R.string.session_couldnt_get
-                }
-            alert = AlertState.failure(App.instance.getString(failure, transfer.name), state.error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_file_transfer_failed), transfer.name, state.error)
         }
     }
 
@@ -1650,6 +1641,7 @@ class SessionController(
 
     fun setHDR(enabled: Boolean) {
         if (enabled && !canUseHDR) return
+        hdrPreference = enabled
         hdrEnabled = enabled
         session?.setHDR(enabled)
         rememberState()
@@ -1663,10 +1655,11 @@ class SessionController(
             failHighPerformance(MediaFailure(MediaFailure.Kind.Undecodable, error.localizedMessage ?: error.toString()))
             return
         }
+        hdrPreference = false
         hdrEnabled = false
         session?.setHDR(false)
         rememberState()
-        alert = AlertState.failure(App.instance.getString(R.string.session_device_cant_show_hdr), error)
+        alert = AlertState.failure(App.instance.getString(R.string.session_hdr_turned_off), error)
     }
 
     @JvmName("changeReceivesAudio")
@@ -1733,14 +1726,14 @@ class SessionController(
                                 if (microphone !== sender) return@post
                                 sender.stop()
                                 microphone = null
-                                alert = AlertState.failure(App.instance.getString(R.string.session_cant_use_microphone), error)
+                                alert = AlertState.failure(App.instance.getString(R.string.session_microphone_unavailable), error)
                             }
                         },
                     )
                 sender.start()
                 microphone = sender
             } catch (error: Exception) {
-                alert = AlertState.failure(App.instance.getString(R.string.session_cant_use_microphone), error)
+                alert = AlertState.failure(App.instance.getString(R.string.session_microphone_unavailable), error)
             }
         }
     }
@@ -1748,7 +1741,7 @@ class SessionController(
     private fun alertMicrophoneDenied() {
         alert =
             AlertState(
-                title = App.instance.getString(R.string.session_cant_use_microphone),
+                title = App.instance.getString(R.string.session_microphone_unavailable),
                 message = App.instance.getString(R.string.session_microphone_access_off),
                 actions =
                 listOf(
@@ -1784,7 +1777,7 @@ class SessionController(
     val wantsVirtualDisplay: Boolean
         get() = usesHighPerformance || route.remoteProtocol == RemoteProtocol.Rdp
 
-    override val pictureMatchesWindow: Boolean
+    val pictureMatchesWindow: Boolean
         get() = wantsVirtualDisplay && SessionCapabilities.VirtualDisplay in capabilities
 
     val preferredOrientation: Int
@@ -1794,18 +1787,10 @@ class SessionController(
                 SessionPhase.Idle, SessionPhase.Disconnected, is SessionPhase.Failed -> false
                 else -> awaitsDisplayArea
             }
-            if (!established || credentialPrompt != null) return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (!established || credentialPrompt != null || awaitsPermissions) return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             val followsWindow = wantsVirtualDisplay && (capabilities.isEmpty || SessionCapabilities.VirtualDisplay in capabilities)
             val size = imageSize
-            if (!followsWindow && size.width > 0 && size.height > 0) {
-                return if (size.width <
-                    size.height
-                ) {
-                    ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-                }
-            }
+            if (!followsWindow && size.width > 0 && size.width < size.height) return ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
             return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
         }
 
@@ -1827,7 +1812,7 @@ class SessionController(
         rememberState()
     }
 
-    override fun screenRefreshRateDidChange(rate: Int) {
+    fun screenRefreshRateDidChange(rate: Int) {
         if (rate <= 0 || rate == screenRefreshRate) return
         screenRefreshRate = rate
         session?.setUpdateRate(rate)
@@ -1846,7 +1831,7 @@ class SessionController(
         }
     }
 
-    fun sendClipboardToMac() {
+    fun sendClipboardToRemote() {
         val changeCount = ClipboardAccess.changeCount
         App.scope.launch {
             val (content, explanation) = ClipboardAccess.read()
@@ -1857,7 +1842,7 @@ class SessionController(
         }
     }
 
-    fun sendChangedClipboard(completion: (Boolean) -> Unit = {}): Boolean {
+    private fun sendChangedClipboard(completion: (Boolean) -> Unit = {}): Boolean {
         val changeCount = ClipboardAccess.changeCount
         if (syncedClipboardChangeCount == null) {
             syncedClipboardChangeCount = changeCount
@@ -1890,7 +1875,7 @@ class SessionController(
             if (explanation != null) {
                 alert = explanation
             }
-            if (content.isEmpty() || !isControlling || session == null || !sendClipboard(content, changeCount, pasting = true)) return@launch
+            if (content.isEmpty() || !isControlling || !sendClipboard(content, changeCount, pasting = true)) return@launch
             screen?.forgetTypedText()
         }
     }
@@ -1901,30 +1886,27 @@ class SessionController(
         pasting: Boolean = false,
     ): Boolean {
         try {
-            val session = session ?: throw MessageError("not connected")
-            session.sendClipboard(content, pasting)
+            connectedSession.sendClipboard(content, pasting)
             syncedClipboardChangeCount = changeCount
             lastRemoteClipboard = content
             return true
         } catch (error: Exception) {
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_send_clipboard), error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), error)
             return false
         }
     }
 
-    fun getClipboardFromMac() {
+    fun getClipboardFromRemote() {
         lastRemoteClipboard = null
         try {
-            val session = session ?: throw MessageError("not connected")
-            session.requestClipboard()
+            connectedSession.requestClipboard()
         } catch (error: Exception) {
-            alert = AlertState.failure(App.instance.getString(R.string.session_couldnt_receive_clipboard), error)
+            alert = AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), error)
         }
     }
 
     internal fun audioFailed(error: Throwable) {
-        val failure = if (info.platform != RemotePlatform.Pc) R.string.session_cant_play_mac_sound else R.string.session_cant_play_computer_sound
-        alert = AlertState.failure(App.instance.getString(failure), error)
+        alert = AlertState.failure(App.instance.getString(R.string.session_sound_unavailable), error)
     }
 
     private fun sendChord(chord: KeyChord) {
@@ -1937,26 +1919,47 @@ class SessionController(
         screen?.applyScale(scale)
     }
 
-    @JvmName("changeKeyboardVisible")
-    fun setKeyboardVisible(visible: Boolean) {
-        screen?.setKeyboardVisible(visible)
-    }
-
     fun toggleKeyboard() {
-        setKeyboardVisible(!isKeyboardVisible)
-    }
-
-    fun keyboardVisibilityDidChange(visible: Boolean) {
-        isKeyboardVisible = visible
-    }
-
-    @JvmName("changeUsesHardwareKeyboard")
-    fun setUsesHardwareKeyboard(uses: Boolean) {
-        usesHardwareKeyboard = uses
+        screen?.setKeyboardVisible(!isKeyboardVisible)
     }
 
     fun toggleToolbar() {
         isToolbarVisible = !isToolbarVisible
+        if (isToolbarVisible) isToolbarStashed = false
+    }
+
+    fun tapToolbarHandle() {
+        if (isToolbarStashed) {
+            isToolbarStashed = false
+        } else {
+            toggleToolbar()
+        }
+    }
+
+    fun updateSystemPointerHover(location: Offset?) {
+        activeSystemPointerLocation = location
+        refreshPointerNearToolbarHandle()
+    }
+
+    private fun refreshPointerNearToolbarHandle() {
+        val location = activeSystemPointerLocation
+        val handle = toolbarHandleFrame
+        if (isPointerLocked || location == null || handle == null) {
+            wokenToolbarHandleFrame = null
+            if (isPointerNearToolbarHandle) isPointerNearToolbarHandle = false
+            return
+        }
+        val density = App.instance.resources.displayMetrics.density
+        val margin = (if (isPointerNearToolbarHandle) 16f else 12f) * density
+        val near = listOf(handle, wokenToolbarHandleFrame).any { it?.inflate(margin)?.contains(location) == true }
+        if (near != isPointerNearToolbarHandle) {
+            isPointerNearToolbarHandle = near
+            if (!near) wokenToolbarHandleFrame = null
+        }
+        if (near && isToolbarStashed) {
+            wokenToolbarHandleFrame = handle
+            isToolbarStashed = false
+        }
     }
 
     val canLockPointer: Boolean get() = mode.controls
@@ -1976,13 +1979,15 @@ class SessionController(
     fun setNativeTouch(on: Boolean) {
         if (on == isNativeTouchOn) return
         isNativeTouchOn = on
+        if (on) {
+            if (touchesNatively && !isSystemPointerOverPicture && !isPointerLocked) {
+                hidePointerForTouch()
+            }
+        } else if (isControlling && !remotePointerVisible) {
+            remotePointerVisible = true
+            pipeline.setCursorPosition(pointerPosition, true)
+        }
         rememberState()
-    }
-
-    fun setZoomMode(on: Boolean) {
-        if (on == isZoomModeOn) return
-        isZoomModeOn = on
-        if (on && isToolbarVisible) toggleToolbar()
     }
 
     val pointerLockCanResume: Boolean
@@ -1997,6 +2002,7 @@ class SessionController(
         val clamped = clampToImage(point)
         pointerPosition = clamped
         lastPointerMoveTime = System.nanoTime()
+        remotePointerVisible = true
         pipeline.setCursorPosition(clamped, true)
         if (!isControlling) {
             updateAssistCursor()
@@ -2007,12 +2013,27 @@ class SessionController(
 
     val touchesNatively: Boolean get() = isNativeTouchOn && SessionCapabilities.Touch in capabilities && isControlling
 
+    fun hidePointerForTouch() {
+        if (!remotePointerVisible) return
+        remotePointerVisible = false
+        pipeline.setCursorPosition(pointerPosition, false)
+    }
+
     fun sendTouches(touches: List<RemoteTouch>) {
         if (touches.isEmpty()) return
         for (touch in touches) {
             if (touch.phase != TouchPhase.Began) continue
             beginPointerInput()
             nativeTouchIDs.add(touch.id)
+        }
+        // A touch hides the cursor of macOS 27.3, and ScreensharingAgent reports the cursor only on WindowServer's
+        // hidden and visible notifications, never its state when a viewer connects, so a cursor that an earlier session
+        // hid is never reported hidden (ScreensharingAgent 768.2.15.1, macOS 27.3 26C5035r,
+        // UUID 868B12DB-A6D8-3667-80D7-45F925D58C5E, CursorNotificationHandler 0x10002a488..0x10002a49c;
+        // screensharingd 768.2.15.1, UUID C204A2B3-CA54-3094-BF76-DD1A007EDF34,
+        // daemon_SSDaemon_CursorStateChanged_rpc 0x100008b74..0x100008b8c).
+        if (touches.any { it.phase == TouchPhase.Began }) {
+            hidePointerForTouch()
         }
         session?.sendTouches(touches.map { it.copy(location = clampToImage(it.location)) })
         for (touch in touches) {
@@ -2109,12 +2130,17 @@ class SessionController(
         if (!isControlling) return
         screen?.forgetTypedText()
         if (!pointerButtons.isEmpty || nativeTouchIDs.isNotEmpty()) return
-        if (info.platform == RemotePlatform.Pc && pressedKeys.values.any { ModifierKey.of(it.keysym) == ModifierKey.Command }) {
-            commandTapPending = false
-            val modifiers = pressedKeys.values.mapNotNull { ModifierKey.of(it.keysym) }.toMutableSet()
-            modifiers.remove(ModifierKey.Command)
-            modifiers.add(ModifierKey.Control)
-            setSentModifiers(modifiers)
+        if (info.platform == RemotePlatform.Pc) {
+            val modifiers = pressedKeys.values.mapNotNullTo(mutableSetOf()) { ModifierKey.of(it.keysym) }
+            val automatic = KeyShortcuts.automaticMapping
+            if (!automatic || ModifierKey.Command in modifiers) {
+                commandTapPending = false
+                if (automatic) {
+                    modifiers.remove(ModifierKey.Command)
+                    modifiers.add(ModifierKey.Control)
+                }
+                setSentModifiers(modifiers)
+            }
         }
         pointerModifiers = stickyModifiers - lockedModifiers - pressedModifiers
         stickyModifiers = emptySet()
@@ -2176,13 +2202,15 @@ class SessionController(
     ) {
         if (!sendsGesturesToMac) return
         isScrollGliding = false
-        session?.sendScrollPhase(pointerPosition.x.toInt(), pointerPosition.y.toInt(), delta.x.toDouble(), delta.y.toDouble(), phase)
+        val direction = if (reversesScrolling) -1.0 else 1.0
+        session?.sendScrollPhase(pointerPosition.x.toInt(), pointerPosition.y.toInt(), delta.x * direction, delta.y * direction, phase)
     }
 
     fun startScrollMomentum(velocity: Offset) {
         if (!sendsGesturesToMac || hypot(velocity.x, velocity.y) <= 50) return
         isScrollGliding = true
-        session?.startScrollMomentum(pointerPosition.x.toInt(), pointerPosition.y.toInt(), velocity.x.toDouble(), velocity.y.toDouble())
+        val direction = if (reversesScrolling) -1.0 else 1.0
+        session?.startScrollMomentum(pointerPosition.x.toInt(), pointerPosition.y.toInt(), velocity.x * direction, velocity.y * direction)
     }
 
     fun stopScrollMomentum() {
@@ -2206,7 +2234,8 @@ class SessionController(
 
     fun scroll(delta: Offset) {
         if (!isControlling) return
-        session?.sendScroll(pointerPosition.x.toInt(), pointerPosition.y.toInt(), delta.x.toDouble(), delta.y.toDouble())
+        val direction = if (reversesScrolling) -1.0 else 1.0
+        session?.sendScroll(pointerPosition.x.toInt(), pointerPosition.y.toInt(), delta.x * direction, delta.y * direction)
     }
 
     private fun clampToImage(point: Offset): Offset {
@@ -2222,7 +2251,7 @@ class SessionController(
                 KeyEvent.ACTION_UP -> false
                 else -> return false
             }
-        if (down && event.device?.isVirtual == false) setUsesHardwareKeyboard(true)
+        if (down && event.device?.isVirtual == false) usesHardwareKeyboard = true
         if (event.keyCode == KeyEvent.KEYCODE_CAPS_LOCK) {
             if (!isControlling || SessionCapabilities.KeyCodes !in capabilities) return false
             if (event.repeatCount == 0) {
@@ -2236,7 +2265,6 @@ class SessionController(
             if (!pressed.isModifier && !KeyEvent.isModifierKey(event.keyCode)) send(pressed, true)
             return true
         }
-        val held = ModifierKey.held(event.metaState)
         var shortcut: KeyShortcut? = null
         if (down && isControlling) {
             shortcut = KeyShortcut.of(event)
@@ -2247,11 +2275,19 @@ class SessionController(
             keyboardType = keyboardType.learning(event)
             val mapping = shortcut?.let { KeyShortcuts.mapping(it, mappingTarget) }
             if (mapping != null) {
-                performMapping(mapping.steps, held)
+                performMapping(mapping.steps, ModifierKey.held(event.metaState))
                 return true
             }
         }
-        return handleKey(id, down, held, shortcut) { MacKey.of(event, keyboardType, info.platform, capsLockEngaged) }
+        val manual = info.platform == RemotePlatform.Pc && !KeyShortcuts.automaticMapping
+        val metaState = if (manual) KeyShortcuts.mappedMetaState(event.metaState) else event.metaState
+        return handleKey(id, down, ModifierKey.held(metaState), if (manual) null else shortcut) {
+            val key = MacKey.of(event, keyboardType, info.platform, metaState, capsLockEngaged) ?: return@handleKey null
+            if (!manual) return@handleKey key
+            val source = ModifierKey.of(key.keysym) ?: return@handleKey key
+            val target = KeyShortcuts.mappedModifier(source)
+            if (source == target) key else MacKey(target.keysym + (key.keysym - source.keysym))
+        }
     }
 
     private fun handleKey(
@@ -2409,46 +2445,40 @@ class SessionController(
 
     private fun typeText(text: String): Boolean {
         if (text.isEmpty()) return true
-        if (secureInput) {
-            val typed = text.filter { it.code < 0x80 }
-            if (typed.isNotEmpty()) runCatching { session?.sendText(typed) }
-            if (typed.length != text.length) {
-                notice = SessionNotice(App.instance.getString(R.string.session_password_fields_english_only))
-                return false
+        val apple = info.dialect == ServerDialect.Apple
+        val typed =
+            when {
+                secureInput -> text.filter { it.code < 0x80 }
+                !apple && SessionCapabilities.UnicodeText !in capabilities -> text.filterNot { it.isSurrogate() }
+                else -> text
             }
-            return true
-        }
         // ScreensharingAgent's KeyMapDictionary_ConvertKeysym recognizes Unicode keysyms only with high word 0x0100,
         // and its PostKeyEvent posts one UTF-16 unit (ScreensharingAgent 756.36.5.2, macOS 27.0.1 26A434,
         // UUID DA1CD9BA-97A1-3758-B425-00FA34B428A3, sub_100035ba0 0x100035c7c..0x100035c8c,
         // sub_100027410 0x100027890..0x100027898).
-        val inBasicPlane = text.none { it.isSurrogate() }
-        if (info.dialect != ServerDialect.Apple) {
-            val typable = SessionCapabilities.UnicodeText in capabilities || inBasicPlane
-            val typed = if (typable) text else text.filterNot { it.isSurrogate() }
-            try {
-                if (typed.isNotEmpty()) session?.sendText(typed)
-            } catch (error: Exception) {
-                alert = AlertState.failure(App.instance.getString(R.string.session_some_characters_cant_be_typed, title), error)
-                return false
+        val pastes =
+            !secureInput && apple &&
+                (text.any { it.isSurrogate() } || (keyboardSource?.isInputMethod ?: (SessionCapabilities.KeyboardSource in capabilities)))
+        try {
+            if (pastes) {
+                session?.pasteText(typed)
+            } else if (typed.isNotEmpty()) {
+                session?.sendText(typed)
             }
-            if (!typable) {
-                notice = SessionNotice(App.instance.getString(R.string.session_some_characters_cant_be_typed, title))
-            }
-            return typable
+        } catch (error: Exception) {
+            alert = AlertState.failure(App.instance.getString(R.string.session_typing_failed), error)
+            return false
         }
-        val macComposes = keyboardSource?.isInputMethod ?: (SessionCapabilities.KeyboardSource in capabilities)
-        if (inBasicPlane && !macComposes) {
-            runCatching { session?.sendText(text) }
-        } else {
-            try {
-                session?.pasteText(text)
-            } catch (error: Exception) {
-                alert = AlertState.failure(App.instance.getString(R.string.session_some_characters_cant_be_typed, title), error)
-                return false
-            }
-        }
-        return true
+        if (typed.length == text.length) return true
+        notice =
+            SessionNotice(
+                if (secureInput) {
+                    App.instance.getString(R.string.session_password_fields_english_only)
+                } else {
+                    App.instance.getString(R.string.session_characters_skipped, title)
+                },
+            )
+        return false
     }
 
     private fun typeCharacter(character: String): Boolean {
@@ -2632,13 +2662,13 @@ class SessionController(
         if (capsLockEngaged) {
             setCapsLock(false)
         } else if (!secureInput && macHasOtherKeyboardSource) {
-            switchKeyboardSource()
+            sendChord(KeyChord.previousInputSource)
         } else {
             setCapsLock(true)
         }
     }
 
-    val keyboardSource: MacInputSource?
+    private val keyboardSource: MacInputSource?
         get() = keyboardSourceID?.let { MacInputSource(it) }
 
     private val macHasOtherKeyboardSource: Boolean
@@ -2646,11 +2676,6 @@ class SessionController(
             val current = keyboardSource ?: return false
             return current.isInputMethod || keyboardSources.any { it.id != current.id }
         }
-
-    fun switchKeyboardSource() {
-        if (!isControlling) return
-        sendChord(KeyChord.previousInputSource)
-    }
 
     fun selectKeyboardSource(source: MacInputSource) {
         if (!isControlling || secureInput) return
@@ -2798,9 +2823,9 @@ class SessionController(
         debugInfo.sample(if (phase == SessionPhase.Connected) session?.statistics() else null)
     }
 
-    override val presentationRun: Int? get() = debugInfo.presentationRun
+    val presentationRun: Int? get() = debugInfo.presentationRun
 
-    override fun picturePresented(
+    fun picturePresented(
         picture: Int,
         time: Long,
         run: Int,
@@ -2892,7 +2917,7 @@ class SessionEventSink(
     private var sceneInBackground = false
 
     @Volatile
-    var session: LibsharingRemoteSession? = null
+    var session: RemoteSession? = null
 
     private val decoder =
         VideoDecoder(
@@ -2956,7 +2981,7 @@ class SessionEventSink(
     }
 
     fun sessionAwaitsDisplay() {
-        onMain { it.awaitsDisplayArea = true }
+        onMain { it.awaitDisplayArea() }
     }
 
     fun sessionNeedsFramebuffer(
@@ -2991,6 +3016,10 @@ class SessionEventSink(
     fun sessionVideoFormatChanged(format: VideoFormat) {
         if (isDetached) return
         decoder.setFormat(format)
+        sessionVideoStarted()
+    }
+
+    private fun sessionVideoStarted() {
         val started =
             synchronized(lock) {
                 val started = !isVideo

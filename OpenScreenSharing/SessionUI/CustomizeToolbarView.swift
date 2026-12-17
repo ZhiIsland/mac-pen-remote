@@ -1,23 +1,37 @@
 import Perception
 import SwiftUI
 
+struct CustomizeToolbarButton: View {
+    let controller: SessionController
+
+    var body: some View {
+        Button {
+            controller.isCustomizingToolbar = true
+        } label: {
+            Label("Customize Toolbar…", systemImage: "slider.horizontal.3")
+        }
+    }
+}
+
 struct CustomizeToolbarView: View {
     let controller: SessionController
     private let layout: ToolbarLayout
     let slots: Int?
+    private let excluded: Set<SessionCommand>
 
     @Environment(\.dismiss) private var dismiss
     @State private var isConfirmingReset = false
 
-    init(controller: SessionController, slots: Int?) {
+    init(controller: SessionController, slots: Int?, excluding: Set<SessionCommand> = []) {
         self.controller = controller
         layout = .layout(for: controller)
         self.slots = slots
+        excluded = excluding
     }
 
     var body: some View {
         WithPerceptionTracking {
-            let plan = layout.plan(for: controller, slots: slots)
+            let plan = layout.plan(for: controller, slots: slots, excluding: excluded)
             let categories = SessionCommandCategory.allCases.filter { !layout.otherCommands(in: $0).isEmpty }
             NavigationStackCompat {
                 SheetForm(Text("Customize Toolbar")) {
@@ -50,7 +64,7 @@ struct CustomizeToolbarView: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-                                        .accessibilityLabel(Text("Add \(String(localized: command.title)) to Toolbar"))
+                                        .accessibilityLabel(Text("Add \(String(localized: command.title))"))
                                         .accessibilityValue(notAvailableValue(command))
                                         .deleteDisabled(true)
                                         .moveDisabled(true)
@@ -71,7 +85,7 @@ struct CustomizeToolbarView: View {
                         }
                         .disabled(!layout.isCustomized)
                         .confirmationDialog("Reset Toolbar?", isPresented: $isConfirmingReset, titleVisibility: .visible) {
-                            Button("Reset Toolbar", role: .destructive) { layout.reset() }
+                            Button("Reset", role: .destructive) { layout.reset() }
                             Button("Cancel", role: .cancel) {}
                         }
                     }
@@ -114,7 +128,7 @@ struct CustomizeToolbarView: View {
                     .font(.title2)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Remove from Toolbar"))
+            .accessibilityLabel(Text("Remove"))
             row(command, inMore: inMore)
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.tertiary)
@@ -162,13 +176,13 @@ private struct ReorderActions: ViewModifier {
                     if command != layout.bar.last {
                         Button("Move Down") { layout.move(command, by: 1) }
                     }
-                    Button("Remove from Toolbar") { layout.remove(command) }
+                    Button("Remove") { layout.remove(command) }
                 }
             } else {
                 content
                     .accessibilityAction(named: Text("Move Up")) { layout.move(command, by: -1) }
                     .accessibilityAction(named: Text("Move Down")) { layout.move(command, by: 1) }
-                    .accessibilityAction(named: Text("Remove from Toolbar")) { layout.remove(command) }
+                    .accessibilityAction(named: Text("Remove")) { layout.remove(command) }
             }
         }
     }

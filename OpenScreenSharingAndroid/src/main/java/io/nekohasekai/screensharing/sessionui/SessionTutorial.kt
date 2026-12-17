@@ -5,6 +5,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,10 +28,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.outlined.DesktopMac
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -39,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,16 +69,25 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.window.core.layout.WindowSizeClass
 import io.nekohasekai.screensharing.R
+import io.nekohasekai.screensharing.app.AlertHost
+import io.nekohasekai.screensharing.app.AlertState
 import io.nekohasekai.screensharing.app.AppTheme
+import io.nekohasekai.screensharing.app.openSourceCode
+import io.nekohasekai.screensharing.demo.Demo
 import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.session.SessionMemory
 import kotlin.math.PI
@@ -87,10 +100,12 @@ enum class SessionTutorial(val rawValue: String) {
     PressToDrag("pressToDrag"),
     CustomInput("customInput"),
     NativeTouch("nativeTouch"),
+    KnowYourRights("knowYourRights"),
     ;
 
     companion object {
         fun unseen(): List<SessionTutorial> {
+            if (Demo.current != null) return emptyList()
             val seen = AppSettings.seenTutorials
             return entries.filter { it.rawValue !in seen }
         }
@@ -100,23 +115,34 @@ enum class SessionTutorial(val rawValue: String) {
 @Composable
 fun SessionTutorialView(pages: List<SessionTutorial>, onDone: () -> Unit) {
     if (pages.isEmpty()) return
-    var index by rememberSaveable { mutableIntStateOf(0) }
-    val current = index.coerceIn(0, pages.lastIndex)
+    val context = LocalContext.current
+    var current by rememberSaveable { mutableIntStateOf(0) }
+    var alert by remember { mutableStateOf<AlertState?>(null) }
     val page = pages[current]
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val stacked = !windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) &&
         windowSizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
     val isLast = current == pages.lastIndex
 
-    val button: @Composable () -> Unit = {
-        Button(
-            onClick = {
-                AppSettings.seenTutorials = AppSettings.seenTutorials + page.rawValue
-                if (isLast) onDone() else index = current + 1
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(if (isLast) R.string.ok else R.string.screen_next_tip))
+    val buttons: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (page == SessionTutorial.KnowYourRights) {
+                OutlinedButton(
+                    onClick = { alert = openSourceCode(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.screen_open_github_repository))
+                }
+            }
+            Button(
+                onClick = {
+                    AppSettings.seenTutorials = AppSettings.seenTutorials + page.rawValue
+                    if (isLast) onDone() else current += 1
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(if (isLast) R.string.ok else R.string.screen_next_tip))
+            }
         }
     }
 
@@ -137,11 +163,11 @@ fun SessionTutorialView(pages: List<SessionTutorial>, onDone: () -> Unit) {
                     .verticalScroll(rememberScrollState())
                     .padding(20.dp),
             ) {
-                if (stacked) {
+                if (stacked || page == SessionTutorial.KnowYourRights) {
                     Column(Modifier.width(ILLUSTRATION_WIDTH.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         TutorialIllustration(pages, current)
                         TutorialText(page)
-                        button()
+                        buttons()
                     }
                 } else {
                     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -157,31 +183,34 @@ fun SessionTutorialView(pages: List<SessionTutorial>, onDone: () -> Unit) {
                                     .weight(1f)
                                     .heightIn(min = 16.dp),
                             )
-                            button()
+                            buttons()
                         }
                     }
                 }
             }
         }
     }
+    AlertHost(alert) { alert = null }
 }
 
 @Composable
 private fun TutorialIllustration(pages: List<SessionTutorial>, index: Int) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        AppTheme(darkTheme = true) {
-            Crossfade(
-                pages[index],
-                Modifier
-                    .size(ILLUSTRATION_WIDTH.dp, ILLUSTRATION_HEIGHT.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clearAndSetSemantics {},
-                label = "illustration",
-            ) { page ->
+        val systemDark = isSystemInDarkTheme()
+        Crossfade(
+            pages[index],
+            Modifier
+                .size(ILLUSTRATION_WIDTH.dp, if (pages[index] == SessionTutorial.KnowYourRights) 108.dp else ILLUSTRATION_HEIGHT.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .clearAndSetSemantics {},
+            label = "illustration",
+        ) { page ->
+            AppTheme(darkTheme = page != SessionTutorial.KnowYourRights || systemDark) {
                 when (page) {
-                    SessionTutorial.PressToDrag -> PressToDragIllustration()
+                    SessionTutorial.PressToDrag -> AnimatedIllustration(PRESS_PERIOD, 2.2f) { drawPressToDrag(it) }
                     SessionTutorial.CustomInput -> CustomInputIllustration()
-                    SessionTutorial.NativeTouch -> NativeTouchIllustration()
+                    SessionTutorial.NativeTouch -> AnimatedIllustration(NATIVE_TOUCH_PERIOD, 2.1f) { drawNativeTouch(it) }
+                    SessionTutorial.KnowYourRights -> KnowYourRightsIllustration()
                 }
             }
         }
@@ -218,10 +247,19 @@ private fun TutorialText(page: SessionTutorial) {
         } else {
             stringResource(R.string.screen_native_touch_detail, stringResource(R.string.model_control), stringResource(R.string.chrome_native_touch))
         }
+        SessionTutorial.KnowYourRights -> stringResource(R.string.screen_know_your_rights) to stringResource(R.string.screen_know_your_rights_detail)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            buildAnnotatedString {
+                detail.split("**").forEachIndexed { i, part ->
+                    if (i % 2 == 1) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(part) } else append(part)
+                }
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -263,23 +301,34 @@ private object TutorialPalette {
 }
 
 @Composable
-private fun PressToDragIllustration() {
+private fun AnimatedIllustration(
+    period: Double,
+    stillTime: Float,
+    draw: DrawScope.(Float) -> Unit,
+) {
     val reduceMotion = remember { !animatorsEnabled() }
-    var time by remember { mutableFloatStateOf(if (reduceMotion) 2.2f else 0f) }
+    var time by remember { mutableFloatStateOf(if (reduceMotion) stillTime else 0f) }
     if (!reduceMotion) {
         LaunchedEffect(Unit) {
             val start = withFrameNanos { it }
             while (true) {
-                withFrameNanos { now -> time = ((now - start) / 1e9 % PRESS_PERIOD).toFloat() }
+                withFrameNanos { now -> time = ((now - start) / 1e9 % period).toFloat() }
             }
         }
     }
     Canvas(Modifier.fillMaxSize()) {
         val t = time
         scale(size.width / ILLUSTRATION_WIDTH, pivot = Offset.Zero) {
-            drawPressToDrag(t)
+            draw(t)
         }
     }
+}
+
+private fun eased(x: Float): Float = if (x < 0.5f) 4 * x * x * x else 1 - (-2 * x + 2).pow(3) / 2
+
+private fun DrawScope.drawDesktop() {
+    drawRect(Brush.linearGradient(TutorialPalette.wallpaper, Offset.Zero, Offset(ILLUSTRATION_WIDTH, ILLUSTRATION_HEIGHT)), size = Size(ILLUSTRATION_WIDTH, ILLUSTRATION_HEIGHT))
+    drawRect(Color.White.copy(alpha = 0.2f), size = Size(ILLUSTRATION_WIDTH, 14f))
 }
 
 private const val PRESS_PERIOD = 5.2
@@ -290,7 +339,6 @@ private val pressPointerOffset = Offset(72f, 10f)
 
 private fun DrawScope.drawPressToDrag(t: Float) {
     fun progress(from: Float, to: Float): Float = ((t - from) / (to - from)).coerceIn(0f, 1f)
-    fun eased(x: Float): Float = if (x < 0.5f) 4 * x * x * x else 1 - (-2 * x + 2).pow(3) / 2
 
     val move = eased(progress(1.45f, 2.75f))
     val lift = progress(3.1f, 3.3f)
@@ -300,8 +348,7 @@ private fun DrawScope.drawPressToDrag(t: Float) {
     val offset = if (reset) Offset.Zero else Offset(pressTravel.x * move, pressTravel.y * move - 12 * sin(PI * move).toFloat())
     val bounds = Size(ILLUSTRATION_WIDTH, ILLUSTRATION_HEIGHT)
 
-    drawRect(Brush.linearGradient(TutorialPalette.wallpaper, Offset.Zero, Offset(bounds.width, bounds.height)), size = bounds)
-    drawRect(Color.White.copy(alpha = 0.2f), size = Size(bounds.width, 14f))
+    drawDesktop()
 
     val window = pressWindowOrigin + offset
     val frame = Rect(window, Size(132f, 88f))
@@ -364,26 +411,6 @@ private fun DrawScope.drawPressToDrag(t: Float) {
     }
 }
 
-@Composable
-private fun NativeTouchIllustration() {
-    val reduceMotion = remember { !animatorsEnabled() }
-    var time by remember { mutableFloatStateOf(if (reduceMotion) 2.1f else 0f) }
-    if (!reduceMotion) {
-        LaunchedEffect(Unit) {
-            val start = withFrameNanos { it }
-            while (true) {
-                withFrameNanos { now -> time = ((now - start) / 1e9 % NATIVE_TOUCH_PERIOD).toFloat() }
-            }
-        }
-    }
-    Canvas(Modifier.fillMaxSize()) {
-        val t = time
-        scale(size.width / ILLUSTRATION_WIDTH, pivot = Offset.Zero) {
-            drawNativeTouch(t)
-        }
-    }
-}
-
 private const val NATIVE_TOUCH_PERIOD = 4.6
 private val nativeTouchWindow = Rect(Offset(55f, 36f), Size(200f, 146f))
 private val nativeTouchFocus = Offset(155f, 125f)
@@ -397,17 +424,14 @@ private val nativeTouchHill = Color(0xFF5C9E6B)
 
 private fun DrawScope.drawNativeTouch(t: Float) {
     fun progress(from: Float, to: Float): Float = ((t - from) / (to - from)).coerceIn(0f, 1f)
-    fun eased(x: Float): Float = if (x < 0.5f) 4 * x * x * x else 1 - (-2 * x + 2).pow(3) / 2
 
     val reset = t >= 4f
     val pinch = if (reset) 0f else eased(progress(0.75f, 1.95f))
     val spread = NATIVE_TOUCH_SPREAD_FROM + (NATIVE_TOUCH_SPREAD_TO - NATIVE_TOUCH_SPREAD_FROM) * pinch
     val zoom = spread / NATIVE_TOUCH_SPREAD_FROM
     val fade = if (reset) progress(4f, 4.3f) else 1 - progress(3.7f, 4f)
-    val bounds = Size(ILLUSTRATION_WIDTH, ILLUSTRATION_HEIGHT)
 
-    drawRect(Brush.linearGradient(TutorialPalette.wallpaper, Offset.Zero, Offset(bounds.width, bounds.height)), size = bounds)
-    drawRect(Color.White.copy(alpha = 0.2f), size = Size(bounds.width, 14f))
+    drawDesktop()
 
     val frame = nativeTouchWindow
     val content = Rect(frame.left, frame.top + 19, frame.right, frame.bottom)
@@ -470,6 +494,37 @@ private fun DrawScope.drawNativeTouch(t: Float) {
             with(TutorialPalette) {
                 drawFinger(nativeTouchFocus + nativeTouchDirection * (sign * spread), radius, min(appear, 1 - lift))
             }
+        }
+    }
+}
+
+@Composable
+private fun KnowYourRightsIllustration() {
+    val colors = MaterialTheme.colorScheme
+    val tileColor = if (isSystemInDarkTheme()) colors.surfaceContainerHighest else colors.surfaceContainerLowest
+    val tile: @Composable (@Composable () -> Unit) -> Unit = { icon ->
+        Box(
+            Modifier
+                .size(76.dp)
+                .background(tileColor, RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            icon()
+        }
+    }
+    Row(
+        Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        tile {
+            Icon(painterResource(R.drawable.ic_github_mark), contentDescription = null, Modifier.size(38.dp), tint = colors.onSurface)
+        }
+        tile {
+            Icon(Icons.Outlined.DesktopMac, contentDescription = null, Modifier.size(40.dp), tint = colors.onSurface)
+        }
+        tile {
+            Icon(painterResource(R.drawable.ic_iphone), contentDescription = null, Modifier.size(40.dp), tint = colors.onSurface)
         }
     }
 }

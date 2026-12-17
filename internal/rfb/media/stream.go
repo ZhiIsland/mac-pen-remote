@@ -6,12 +6,12 @@ import (
 	"net/netip"
 	"os"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -52,15 +52,18 @@ const (
 	// macOS 27.0.1 26A434, UUID 44908B06-F788-3822-ABC4-2285001F6A8D,
 	// SendFrameBuffer 0x100021f1c..0x100021f40, 0x100023a14..0x100023a94).
 	restartLimit = 3 * time.Second
+
+	restartAttempts = 2
 )
 
-var ErrStreamSilent = E.New("media: the server closed its media ports and did not announce them again")
+var ErrStreamSilent = E.New("media: the server stopped sending media and did not resume")
 
 type StreamConfig struct {
-	Offer  *Offer
-	Remote netip.Addr
-	Local  netip.Addr
-	Sink   Sink
+	Offer   *Offer
+	Remote  netip.Addr
+	Local   netip.Addr
+	Sink    Sink
+	Restart func() bool
 }
 
 type StreamStats struct {
@@ -98,6 +101,8 @@ type Stream struct {
 	rate                rateFeedback
 	lastKeyframeRequest time.Time
 	refusedAt           time.Time
+	answeredAt          time.Time
+	restarts            int
 	restartExpected     bool
 	displaysAsleep      bool
 	stats               StreamStats
@@ -144,6 +149,7 @@ func (s *Stream) HandleRectangle(payload []byte) error {
 			s.rate.restart()
 			s.stats.OneWayDelay = 0
 			s.awaitPacketsLocked()
+			s.answeredAt = time.Now()
 			s.access.Unlock()
 		case *ServerError:
 			err = message
@@ -192,12 +198,10 @@ func (s *Stream) handlePorts(ports *Ports) error {
 	s.ports = ports
 	s.video = video
 	s.audio = audio
-	s.wg.Add(2)
-	go s.receiveVideo(video)
-	go s.feedback()
+	s.wg.Go(func() { s.receiveVideo(video) })
+	s.wg.Go(s.feedback)
 	if audio != nil {
-		s.wg.Add(1)
-		go s.receiveAudio(audio)
+		s.wg.Go(func() { s.receiveAudio(audio) })
 	}
 	return nil
 }
@@ -208,11 +212,11 @@ func (s *Stream) openLeg(port uint16, sendKey []byte, receiveKey []byte, localSS
 		return nil, E.Cause(err, "media: open UDP port ", port)
 	}
 	reader, created := bufio.CreateConnectedPacketBatchReadWaiter(bufio.NewUnbindPacketConn(conn))
-	if !created {
-		_ = conn.Close()
-		return nil, E.New("media: batched UDP reads are unsupported on this platform")
+	if created {
+		reader.InitializeReadWaiter(N.ReadWaitOptions{MTU: maxDatagram, BatchSize: batch})
+	} else {
+		reader = &packetReader{conn: conn}
 	}
-	reader.InitializeReadWaiter(N.ReadWaitOptions{MTU: maxDatagram, BatchSize: batch})
 	return &leg{
 		conn:        conn,
 		reader:      reader,
@@ -223,6 +227,29 @@ func (s *Stream) openLeg(port uint16, sendKey []byte, receiveKey []byte, localSS
 		sources:     make(map[uint32]*receptionStats),
 		lastHeardAt: time.Now(),
 	}, nil
+}
+
+// sing's Windows syscall read waiters keep their readiness flag after a timed-out
+// zero-byte peek, so the next wait calls a blocking recv that ignores the read
+// deadline and holds the socket open against Close.
+type packetReader struct {
+	conn    *net.UDPConn
+	buffers [1]*buf.Buffer
+}
+
+func (r *packetReader) InitializeReadWaiter(N.ReadWaitOptions) bool {
+	return false
+}
+
+func (r *packetReader) WaitReadConnectedPackets() ([]*buf.Buffer, M.Socksaddr, error) {
+	buffer := buf.NewSize(maxDatagram)
+	_, err := buffer.ReadOnceFrom(r.conn)
+	if err != nil {
+		buffer.Release()
+		return nil, M.Socksaddr{}, err
+	}
+	r.buffers[0] = buffer
+	return r.buffers[:], M.Socksaddr{}, nil
 }
 
 func (l *leg) source(ssrc uint32) *receptionStats {
@@ -246,7 +273,7 @@ func (s *Stream) send(target *leg, packet []byte) {
 }
 
 func (s *Stream) refused(target *leg, err error) bool {
-	if !errors.Is(err, syscall.ECONNREFUSED) {
+	if !errors.Is(err, errPortUnreachable) {
 		return false
 	}
 	s.access.Lock()
@@ -259,6 +286,7 @@ func (s *Stream) refused(target *leg, err error) bool {
 
 func (s *Stream) awaitPacketsLocked() {
 	s.refusedAt = time.Time{}
+	s.answeredAt = time.Time{}
 	for _, target := range []*leg{s.video, s.audio} {
 		if target != nil {
 			target.heard = false
@@ -356,7 +384,6 @@ func (s *Stream) stop(cause error) {
 }
 
 func (s *Stream) receiveVideo(video *leg) {
-	defer s.wg.Done()
 	var assembler *videoAssembler
 	var appliedAnswer *Answer
 	var unitsAtAnswer uint64
@@ -426,8 +453,14 @@ func (s *Stream) receiveVideo(video *leg) {
 		buf.ReleaseMulti(datagrams)
 		s.access.Lock()
 		silent := !s.refusedAt.IsZero() && now.Sub(s.refusedAt) > restartLimit
+		unheard := !video.heard && !s.restartExpected && !s.displaysAsleep && !s.answeredAt.IsZero() && now.Sub(s.answeredAt) > restartLimit
+		if unheard {
+			s.answeredAt = time.Time{}
+			s.restarts++
+			silent = silent || s.restarts > restartAttempts
+		}
 		s.access.Unlock()
-		if silent {
+		if silent || unheard && !s.config.Restart() {
 			s.stop(ErrStreamSilent)
 			return
 		}
@@ -436,18 +469,17 @@ func (s *Stream) receiveVideo(video *leg) {
 
 func (s *Stream) applyVideoAnswer(assembler *videoAssembler, applied **Answer, unitsAtAnswer *uint64) (missedVideo bool) {
 	s.access.Lock()
-	defer s.access.Unlock()
-	if s.answer == nil || s.answer == *applied {
+	answer, packets := s.answer, s.stats.VideoPackets
+	s.access.Unlock()
+	if answer == nil || answer == *applied {
 		return false
 	}
-	*applied = s.answer
+	*applied = answer
 	*unitsAtAnswer = 0
 	if assembler == nil {
-		return s.stats.VideoPackets > 0
+		return packets > 0
 	}
-	if s.answer.SSRC != 0 {
-		assembler.expectAnswer(s.answer)
-	}
+	assembler.expectAnswer(answer)
 	*unitsAtAnswer = assembler.units
 	return false
 }
@@ -472,6 +504,7 @@ func (s *Stream) handleVideoDatagram(video *leg, assembler **videoAssembler, dat
 	video.lastHeardAt = now
 	video.heard = true
 	s.refusedAt = time.Time{}
+	s.restarts = 0
 	s.stats.VideoPackets++
 	s.stats.VideoBytes += uint64(len(datagram))
 	s.stats.VideoPacketsExpected += uint64(video.source(packet.ssrc).record(packet.sequence, packet.timestamp, videoClockRate, now))
@@ -495,23 +528,21 @@ func (s *Stream) handleVideoDatagram(video *leg, assembler **videoAssembler, dat
 		s.access.Lock()
 		answer := s.answer
 		s.access.Unlock()
-		if answer != nil && answer.TilesPerFrame >= 1 && answer.TilesPerFrame <= bands {
+		if answer != nil && answer.TilesPerFrame != 0 {
 			bands = answer.TilesPerFrame
 		}
-		if bands > 1 {
-			if answer == nil {
-				return
-			}
-			if answer.SSRC == 0 || answer.Height <= 0 {
-				s.stop(E.New("media: the answer gives no layout for ", bands, " bands (SSRC ", answer.SSRC, ", height ", answer.Height, ")"))
-				return
-			}
+		if bands > 1 && answer == nil {
+			return
 		}
 		*assembler = newVideoAssembler(codec, bands, s.config.Offer.options.ImmediatePlayout, s.config.Sink, &video.clock, func() {
 			s.requestKeyframe(video, false)
 		})
-		if answer != nil && answer.SSRC != 0 {
+		if answer != nil {
 			(*assembler).expectAnswer(answer)
+			if (*assembler).err != nil {
+				s.stop((*assembler).err)
+				return
+			}
 		}
 	}
 	(*assembler).push(packet, datagram[:len(datagram)-authTagLength], now.UnixNano())
@@ -554,7 +585,6 @@ func (s *Stream) handleReports(target *leg, datagram []byte, now time.Time) bool
 }
 
 func (s *Stream) receiveAudio(audio *leg) {
-	defer s.wg.Done()
 	receiver := &audioReceiver{sink: s.config.Sink}
 	for {
 		_ = audio.conn.SetReadDeadline(time.Now().Add(receiveTick))
@@ -601,7 +631,6 @@ func (s *Stream) isDone() bool {
 }
 
 func (s *Stream) feedback() {
-	defer s.wg.Done()
 	rateTicker := time.NewTicker(rateFeedbackInterval)
 	defer rateTicker.Stop()
 	s.sendReports()

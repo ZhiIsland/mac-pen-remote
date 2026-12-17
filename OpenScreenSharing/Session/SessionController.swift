@@ -33,8 +33,7 @@ struct CredentialPrompt: Identifiable {
     var form: Form
     var username: String
     var remembers: Bool
-    var failed: Bool
-    var errorMessage = ""
+    var failure: SessionFailure?
     var server: ProbedServer
     var computerID: UUID?
     var allowsUnverifiedLogin: Bool
@@ -70,26 +69,6 @@ struct RemoteDragOffer {
     let image: CGImage?
 }
 
-nonisolated extension FileTransferError: LocalizedError {
-    var summary: String {
-        switch kind {
-        case .cancelled: String(localized: "Canceled")
-        case .notAllowed: String(localized: "The Mac doesn’t allow file transfers")
-        case .notFound: String(localized: "The item isn’t available on the Mac")
-        case .notWritable: String(localized: "The Mac can’t write to the folder")
-        case .diskFull: String(localized: "The Mac’s disk is full")
-        case .permission: String(localized: "The Mac doesn’t have permission to read the item")
-        case .local: String(localized: "This device can’t read or write the file")
-        case .connection: String(localized: "Connection interrupted")
-        case .observeOnly: String(localized: "Not available while observing")
-        case .unsupported: String(localized: "The Mac doesn’t support file transfers")
-        case .failed: String(localized: "File transfer failed")
-        }
-    }
-
-    var errorDescription: String? { message }
-}
-
 nonisolated struct SessionMemory: Equatable, Sendable {
     var quality = SessionQuality.adaptive
     var observes = false
@@ -105,9 +84,9 @@ nonisolated struct SessionMemory: Equatable, Sendable {
 
     @MainActor static var defaultUsesNativeTouch: Bool {
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad
+        UIDevice.current.userInterfaceIdiom == .pad || DeviceModel.isDuo
         #else
-        false
+        true
         #endif
     }
 }
@@ -148,15 +127,19 @@ final class SessionController: Identifiable {
     private(set) var isVideo = false
     private(set) var resolutionScale = VirtualDisplayMode.defaultResolutionScale
     private(set) var hdrEnabled = false
+    @PerceptionIgnored private var hdrPreference = false
     var displaySupportsHDR = false
     private(set) var receivesAudio = true
     private(set) var sendsAudio = false
     var scaleMode: ScaleMode = .fit
     var isFullScreen = false
     var isToolbarVisible = false
+    var isToolbarStashed = false
+    var isPointerNearToolbarHandle = false
     var isToolbarDocked = false
     var letterbox: Letterbox?
     var debugInfoInset: CGFloat?
+    var screenObstructions = ScreenObstructions()
     private(set) var isPointerLockOn = false
     private(set) var isNativeTouchOn = SessionMemory.defaultUsesNativeTouch
     private(set) var isZoomModeOn = false
@@ -166,7 +149,23 @@ final class SessionController: Identifiable {
         }
     }
     var isSystemPointerOverPicture = false
-    private(set) var isKeyboardVisible = false
+    var isKeyboardVisible = false
+    #if os(iOS)
+    var sessionGeometry = SessionGeometry()
+
+    var hasInputArea: Bool {
+        if sessionGeometry.division != nil { return sessionGeometry.horizontalFold != nil }
+        return mode.controls && sessionGeometry.size.height > sessionGeometry.size.width
+    }
+
+    var inputBarCommands: Set<SessionCommand> { hasInputArea ? [.keyboard, .quickInput] : [] }
+
+    var softwareKeyboard: SoftwareKeyboard?
+    var softwareKeyboardHeight: CGFloat = 0
+    #if DEBUG
+    var isComposing = false
+    #endif
+    #endif
     private(set) var usesHardwareKeyboard = false
     var stickyModifiers: Set<ModifierKey> = []
     private(set) var lockedModifiers: Set<ModifierKey> = []
@@ -196,14 +195,22 @@ final class SessionController: Identifiable {
     #else
     @PerceptionIgnored weak var screen: RemoteScreenNSView?
     #endif
-    var toolbarHandleFrame: CGRect?
+    var toolbarHandleFrame: CGRect? {
+        didSet {
+            if toolbarHandleFrame == nil || activeSystemPointerLocation != nil {
+                refreshPointerNearToolbarHandle()
+            }
+        }
+    }
     var toolbarBarFrame: CGRect?
     var lastSystemPointerLocation: CGPoint?
+    @PerceptionIgnored private var activeSystemPointerLocation: CGPoint?
+    @PerceptionIgnored private var wokenToolbarHandleFrame: CGRect?
     private var pointerLockHasLocked = false
     private let store = ComputerStore.shared
     @PerceptionIgnored var onClose: () -> Void = {}
 
-    @PerceptionIgnored private var session: LibsharingRemoteSession?
+    @PerceptionIgnored private var session: (any RemoteSession)?
     @PerceptionIgnored private var sink: SessionEventSink?
     @PerceptionIgnored private var dragID: Int64?
     @PerceptionIgnored private var drops: [Int64: DropDelivery] = [:]
@@ -242,6 +249,7 @@ final class SessionController: Identifiable {
     private let virtualDisplayRequests = VirtualDisplayRequests()
     @PerceptionIgnored private(set) var sceneInBackground = false
     @PerceptionIgnored private var keepsAlive = false
+    @PerceptionIgnored private var reversesScrolling = false
     @PerceptionIgnored private var screenVisible = true
     @PerceptionIgnored private var localScreensAsleep = false
     @PerceptionIgnored nonisolated(unsafe) private var screenSleepObservers: [any NSObjectProtocol] = []
@@ -276,6 +284,7 @@ final class SessionController: Identifiable {
     @PerceptionIgnored private var isScrollGliding = false
 
     @PerceptionIgnored private var server: ServerAuthentication?
+    @PerceptionIgnored private var activeAddress: ComputerAddress
     @PerceptionIgnored private var probeTask: Task<Void, Never>?
     @PerceptionIgnored private var trustedFingerprint = ""
     @PerceptionIgnored private var allowsUnverifiedLogin = false
@@ -285,13 +294,14 @@ final class SessionController: Identifiable {
 
     init(route: SessionRoute) {
         self.route = route
+        activeAddress = route.address
         title = route.name
         info = SessionInfo(remoteProtocol: route.remoteProtocol, platform: route.knownPlatform)
         computerID = route.computerID
         server = route.server
         device = route.model.map { DeviceInfo(model: $0, enclosureColor: "") }
         usesHighPerformance = route.remoteProtocol == .vnc && route.usesHighPerformance
-        windowSize = route.computerID.flatMap { store.stored($0) }?.memory.windowSize
+        windowSize = route.computerID.flatMap { store.computer($0) }?.memory.windowSize
         virtualDisplayRequests.onIdle = { [weak self] in self?.virtualDisplayDidSettle() }
         #if os(macOS)
         let workspace = NSWorkspace.shared.notificationCenter
@@ -322,10 +332,12 @@ final class SessionController: Identifiable {
     func start() {
         guard session == nil, probeTask == nil else { return }
         if case .failed(let failure) = phase, failure.kind == .drawingFailed { return }
-        let stored = computerID.flatMap { store.stored($0) }
+        let stored = computerID.flatMap { store.computer($0) }
         if let stored {
             restore(stored.memory)
-            device = device ?? stored.device
+            if device == nil, !stored.model.isEmpty {
+                device = DeviceInfo(model: stored.model, enclosureColor: stored.enclosureColor)
+            }
             usesHighPerformance = stored.usesHighPerformance
             keyboardSources = stored.keyboardSources.map(MacInputSource.init(id:))
             trustedFingerprint = stored.trustedFingerprint
@@ -336,7 +348,7 @@ final class SessionController: Identifiable {
         }
         networkConfiguration = stored?.networkConfiguration ?? NetworkConfiguration()
         let username = route.username ?? stored?.username ?? ""
-        let savedPassword = stored.flatMap { $0.username == username ? $0.password : nil }
+        let savedPassword = stored.flatMap { $0.authenticates && $0.username == username ? $0.password : nil }
         passwordUpdate = .keep
         usedSavedPassword = false
         if let credentials = route.credentials {
@@ -349,44 +361,70 @@ final class SessionController: Identifiable {
         }
     }
 
+    private func configuredEndpoints() -> [ComputerEndpoint] {
+        computerID.flatMap { store.computer($0) }?.endpoints ?? [ComputerEndpoint(address: route.address, networkConfiguration: networkConfiguration)]
+    }
+
     private func askForCredentials(username: String, failure: SessionFailure? = nil) {
         phase = .connecting
-        if let server {
-            presentCredentialPrompt(for: server, username: username, failure: failure)
+        let endpoints = configuredEndpoints()
+        guard let server, failure != nil || endpoints.count == 1 else {
+            resolveEndpoint(endpoints) { [weak self] endpoint, authentication in
+                self?.presentCredentialPrompt(for: authentication, endpoint: endpoint, username: username, failure: failure)
+            }
             return
         }
-        probeTask = Task { [weak self, route] in
-            let result = await ServerProber.probe(host: route.host, port: route.port, remoteProtocol: route.remoteProtocol)
+        if failure == nil {
+            activeAddress = endpoints[0].address
+            networkConfiguration = endpoints[0].networkConfiguration
+        }
+        presentCredentialPrompt(
+            for: server,
+            endpoint: ComputerEndpoint(address: activeAddress, networkConfiguration: networkConfiguration),
+            username: username,
+            failure: failure
+        )
+    }
+
+    private func resolveEndpoint(_ endpoints: [ComputerEndpoint], then body: @escaping (ComputerEndpoint, ServerAuthentication) -> Void) {
+        let remoteProtocol = route.remoteProtocol
+        let trustedFingerprint = trustedFingerprint
+        probeTask?.cancel()
+        probeTask = Task { [weak self] in
+            let result = await ServerProber.resolveRoute(endpoints: endpoints, remoteProtocol: remoteProtocol, trustedFingerprint: trustedFingerprint)
             guard let self, !Task.isCancelled else { return }
             probeTask = nil
-            guard phase == .connecting else { return }
             switch result {
-            case .success(let server):
-                self.server = server.authentication
-                presentCredentialPrompt(for: server.authentication, username: username, failure: failure)
+            case .success(let resolved):
+                activeAddress = resolved.endpoint.address
+                networkConfiguration = resolved.endpoint.networkConfiguration
+                server = resolved.authentication
+                body(resolved.endpoint, resolved.authentication)
             case .failure(let failure):
-                phase = .failed(failure)
+                handle(phase: .failed(failure))
             }
         }
     }
 
-    private func presentCredentialPrompt(for server: ServerAuthentication, username: String, failure: SessionFailure?) {
+    private func presentCredentialPrompt(
+        for server: ServerAuthentication, endpoint: ComputerEndpoint, username: String, failure: SessionFailure?
+    ) {
         let form: CredentialPrompt.Form
         if let credentials = server.openCredentials, failure == nil {
-            connect(with: credentials)
+            connect(with: credentials, resolvedEndpoint: endpoint)
             return
         } else if server.account || server.requestPermission {
             form = .account(allowsRequest: server.requestPermission)
         } else if server.vncPassword {
             form = .password
         } else {
-            phase = .failed(SessionFailure(.unsupported, message: "the server offers no sign-in method this app supports"))
+            phase = .failed(SessionFailure(.unsupported))
             return
         }
         credentialPrompt = CredentialPrompt(
-            form: form, username: username, remembers: usedSavedPassword, failed: failure != nil, errorMessage: failure?.message ?? "",
+            form: form, username: username, remembers: usedSavedPassword, failure: failure,
             server: ProbedServer(
-                address: route.address, remoteProtocol: route.remoteProtocol, authentication: server, fingerprint: trustedFingerprint),
+                address: endpoint.address, remoteProtocol: route.remoteProtocol, authentication: server, fingerprint: trustedFingerprint),
             computerID: computerID, allowsUnverifiedLogin: allowsUnverifiedLogin)
     }
 
@@ -411,6 +449,7 @@ final class SessionController: Identifiable {
         clipboardSharing = memory.sharesClipboard
         resolutionScale = memory.resolutionScale
         chosenDisplay = memory.display
+        hdrPreference = memory.usesHDR
         hdrEnabled = memory.usesHDR && DecoderCapabilities.current.supportsHDR
         receivesAudio = memory.receivesAudio
         sendsAudio = memory.sendsAudio
@@ -426,7 +465,7 @@ final class SessionController: Identifiable {
             sharesClipboard: clipboardSharing,
             resolutionScale: resolutionScale,
             display: chosenDisplay,
-            usesHDR: hdrEnabled,
+            usesHDR: hdrPreference,
             receivesAudio: receivesAudio,
             sendsAudio: sendsAudio,
             windowSize: windowSize,
@@ -452,7 +491,7 @@ final class SessionController: Identifiable {
                 ConnectionRecord(
                     computerID: computerID,
                     name: route.name,
-                    address: route.address,
+                    address: activeAddress,
                     username: credentials.account?.username ?? "",
                     password: passwordUpdate,
                     remoteProtocol: route.remoteProtocol,
@@ -469,7 +508,7 @@ final class SessionController: Identifiable {
         do {
             try body(store)
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Save “\(title)”"), error: error)
+            alert = AlertState(String(localized: "Save Failed"), error: error)
         }
     }
 
@@ -480,22 +519,36 @@ final class SessionController: Identifiable {
         }
     }
 
-    private func connect(with credentials: SessionCredentials) {
+    private func connect(with credentials: SessionCredentials, resolvedEndpoint: ComputerEndpoint? = nil) {
         self.credentials = credentials
-        var keepsAlive = false
-        var disablesUDP = false
-        if let computerID, let computer = store.computer(computerID) {
-            networkConfiguration = computer.networkConfiguration
-            keepsAlive = computer.keepsAlive
-            disablesUDP = computer.disablesUDP
+        let endpoints = configuredEndpoints()
+        if let endpoint = resolvedEndpoint ?? (endpoints.count == 1 ? endpoints[0] : nil) {
+            openSession(endpoint: endpoint, credentials: credentials)
+            return
         }
-        hdrEnabled = hdrEnabled && networkSupportsHDR
+        hasPicture = false
+        pipeline.holdPicture()
+        if case .reconnecting = phase {} else {
+            phase = .connecting
+        }
+        resolveEndpoint(endpoints) { [weak self] endpoint, _ in
+            self?.openSession(endpoint: endpoint, credentials: credentials)
+        }
+    }
+
+    private func openSession(endpoint: ComputerEndpoint, credentials: SessionCredentials) {
+        let computer = computerID.flatMap { store.computer($0) }
+        keepsAlive = computer?.keepsAlive ?? false
+        reversesScrolling = computer?.reversesScrolling ?? false
+        activeAddress = endpoint.address
+        networkConfiguration = endpoint.networkConfiguration
+        hdrEnabled = hdrPreference && DecoderCapabilities.current.supportsHDR && networkSupportsHDR
         highPerformanceStartPending = usesHighPerformance
         hasPicture = false
         pipeline.setExpectsVideo(usesHighPerformance)
         pipeline.setSchedulesPresentation(networkConfiguration.schedulesPresentation)
         let configuration = SessionConfiguration(
-            address: route.address,
+            address: activeAddress,
             remoteProtocol: route.remoteProtocol,
             platform: route.knownPlatform,
             trustedFingerprint: trustedFingerprint,
@@ -512,15 +565,16 @@ final class SessionController: Identifiable {
             awaitsVirtualDisplay: wantsVirtualDisplay,
             networkConfiguration: networkConfiguration,
             keepsAlive: keepsAlive,
-            disablesUDP: disablesUDP
+            disablesUDP: computer?.disablesUDP ?? false,
+            cacheName: computerID?.uuidString ?? ""
         )
         let sink = SessionEventSink(controller: self, pipeline: pipeline)
-        let session = LibsharingRemoteSession(configuration: configuration, delegate: sink)
+        let session = Demo.current?.makeSession(self, sink) ?? LibsharingRemoteSession(configuration: configuration, delegate: sink)
         sink.session = session
         if sceneInBackground {
             sink.setSceneInBackground(true)
         }
-        self.keepsAlive = keepsAlive
+        transfers = []
         self.session = session
         self.sink = sink
         updateRemoteWakefulness()
@@ -533,7 +587,9 @@ final class SessionController: Identifiable {
         restoresDisplay = chosenDisplay != nil
         awaitsResolutionChange = false
         pipeline.holdPicture()
-        phase = .connecting
+        if case .reconnecting = phase {} else {
+            phase = .connecting
+        }
         // ScreenSharing configures virtual displays before SetEncodings (ScreenSharing 776.27, macOS 27.0.1 26A434,
         // UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50, -[SSSession stConfigureSession] 0x1cc060514..0x1cc060590).
         if hdrEnabled {
@@ -543,7 +599,7 @@ final class SessionController: Identifiable {
         virtualDisplayRequests.open()
         requestVirtualDisplay()
         if usesHighPerformance {
-            session.startHighPerformanceWithConnection()
+            session.startHighPerformance()
         }
         session.connect()
     }
@@ -615,6 +671,8 @@ final class SessionController: Identifiable {
         pointerButtons = []
         pointerModifiers = []
         nativeTouchIDs = []
+        remotePointerVisible = true
+        pipeline.setCursorPosition(pointerPosition, visible: true)
         dragID = nil
         dropTarget = nil
         remoteDragOffer = nil
@@ -928,9 +986,10 @@ final class SessionController: Identifiable {
     }
 
     private func failHighPerformance(_ failure: MediaFailure) {
+        let started = picture != .none
         releaseAllKeys()
         teardown()
-        phase = .failed(SessionFailure(.highPerformance(failure.kind), message: failure.message))
+        phase = .failed(SessionFailure(.highPerformance(failure.kind, started: started), message: failure.message))
     }
 
     func drawingFailed(_ error: any Error) {
@@ -991,11 +1050,11 @@ final class SessionController: Identifiable {
             remotePointerVisible = visible
             pipeline.setCursorPosition(pointerPosition, visible: visible)
         case .clipboardUnreadable(let message):
-            alert = AlertState(String(localized: "Couldn’t Receive the Clipboard"), error: MessageError(message))
+            alert = AlertState(String(localized: "Clipboard Sync Failed"), errorMessage: message)
         case .clipboardNotRestored(let message):
             guard !reportedClipboardNotRestored else { return }
             reportedClipboardNotRestored = true
-            alert = AlertState(String(localized: "Couldn’t Receive the Clipboard"), error: MessageError(message))
+            alert = AlertState(String(localized: "Clipboard Sync Failed"), errorMessage: message)
         }
     }
 
@@ -1009,9 +1068,13 @@ final class SessionController: Identifiable {
     }
 
     private func uploadFile(_ url: URL, to remoteFolder: String, temporary: Bool) {
+        guard let session else {
+            if temporary { try? FileManager.default.removeItem(at: url) }
+            alert = AlertState(title: String(localized: "File Transfer Failed"), message: String(localized: "Not connected."))
+            return
+        }
         let scoped = !temporary && url.startAccessingSecurityScopedResource()
         do {
-            guard let session else { throw MessageError("not connected") }
             let id = try session.uploadFile(url, remoteFolder: remoteFolder)
             transfers.append(
                 FileTransfer(
@@ -1170,18 +1233,22 @@ final class SessionController: Identifiable {
 
     func downloadFile(_ remotePath: String, into folder: URL, progress: Progress, completion: @escaping (Result<URL, any Error>) -> Void) {
         let name = (remotePath as NSString).lastPathComponent
+        guard let session else {
+            alert = AlertState(title: String(localized: "File Transfer Failed"), message: String(localized: "Not connected."))
+            completion(.failure(CocoaError(.fileWriteUnknown)))
+            return
+        }
         let id: Int64
         do {
-            guard let session else { throw MessageError("not connected") }
             id = try session.downloadFile(remotePath, localFolder: folder)
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Get “\(name)”"), error: error)
+            alert = AlertState(String(localized: "File Transfer Failed"), item: name, error: error)
             completion(.failure(CocoaError(.fileWriteUnknown)))
             return
         }
         transfers.append(FileTransfer(id: id, direction: .download, name: name))
-        progress.cancellationHandler = { [weak self] in
-            Task { @MainActor in self?.session?.cancelTransfer(id) }
+        progress.cancellationHandler = { [weak session] in
+            Task { @MainActor in session?.cancelTransfer(id) }
         }
         promisedFiles[id] = PromisedFile(folder: folder, progress: progress, completion: completion)
     }
@@ -1223,14 +1290,13 @@ final class SessionController: Identifiable {
             try session.cancelRemoteDrag()
         } catch {
             holdsPointer = false
-            alert = AlertState(String(localized: "Couldn’t Cancel Drag"), error: error)
+            alert = AlertState(String(localized: "Drag Failed"), error: error)
         }
         release(.primary)
     }
 
     private func abandonTransfers() {
-        var interruption = FileTransferError(.connection)
-        interruption.message = interruption.summary
+        let interruption = FileTransferError(.connection)
         var abandoned: [FileTransfer] = []
         for index in transfers.indices where transfers[index].isActive {
             transfers[index].state = .failed(interruption)
@@ -1245,14 +1311,11 @@ final class SessionController: Identifiable {
         }
         promisedFiles = [:]
         guard !isClosing, let transfer = abandoned.first else { return }
-        if abandoned.count == 1 {
-            alert = AlertState(
-                transfer.direction == .upload
-                    ? String(localized: "Couldn’t Send “\(transfer.name)”") : String(localized: "Couldn’t Get “\(transfer.name)”"),
-                error: interruption)
-        } else {
-            alert = AlertState(String(localized: "Couldn’t Finish Transferring Files"), error: MessageError(abandoned.map(\.name).joined(separator: "\n")))
-        }
+        alert = AlertState(
+            title: String(localized: "File Transfer Failed"),
+            message: abandoned.count == 1
+                ? String(localized: "The connection was interrupted before “\(transfer.name)” finished.")
+                : String(localized: "The connection was interrupted before these files finished:") + "\n" + abandoned.map(\.name).joined(separator: "\n"))
     }
 
     private func updateTransferTask() {
@@ -1305,6 +1368,7 @@ final class SessionController: Identifiable {
     }
 
     fileprivate func handleTransferFinished(id: Int64, name: String?, error: FileTransferError?) {
+        let promised = promisedFiles.removeValue(forKey: id)
         update(id) { transfer in
             if let name, !name.isEmpty { transfer.name = name }
             switch error {
@@ -1321,7 +1385,7 @@ final class SessionController: Identifiable {
             transfer.temporaryURLs.forEach { try? FileManager.default.removeItem(at: $0) }
             transfer.temporaryURLs = []
         }
-        if let promised = promisedFiles.removeValue(forKey: id) {
+        if let promised {
             if let error {
                 promised.completion(.failure(error))
             } else if let name, !name.isEmpty {
@@ -1332,10 +1396,7 @@ final class SessionController: Identifiable {
         }
         guard let transfer = transfers.first(where: { $0.id == id }) else { return }
         if case .failed(let error) = transfer.state {
-            alert = AlertState(
-                transfer.direction == .upload
-                    ? String(localized: "Couldn’t Send “\(transfer.name)”") : String(localized: "Couldn’t Get “\(transfer.name)”"),
-                error: error)
+            alert = AlertState(String(localized: "File Transfer Failed"), item: transfer.name, error: error)
         }
     }
 
@@ -1380,7 +1441,7 @@ final class SessionController: Identifiable {
     }
 
     var networkSupportsHDR: Bool {
-        networkConfiguration.chroma.pixelFormats(available: DecoderCapabilities.current.pixelFormats) & (1 << 5) != 0
+        networkConfiguration.chroma.pixelFormats(available: DecoderCapabilities.current.pixelFormats) & DecoderCapabilities.hdrPixelFormats != 0
     }
 
     var canUseHDR: Bool {
@@ -1389,6 +1450,7 @@ final class SessionController: Identifiable {
 
     func setHDR(_ enabled: Bool) {
         guard !enabled || canUseHDR else { return }
+        hdrPreference = enabled
         hdrEnabled = enabled
         session?.setHDR(enabled)
         rememberState()
@@ -1399,10 +1461,11 @@ final class SessionController: Identifiable {
             failHighPerformance(MediaFailure(.undecodable, message: error.localizedDescription))
             return
         }
+        hdrPreference = false
         hdrEnabled = false
         session?.setHDR(false)
         rememberState()
-        alert = AlertState(String(localized: "This Device Can’t Show HDR"), error: error)
+        alert = AlertState(String(localized: "HDR Turned Off"), error: error)
     }
 
     func setReceivesAudio(_ receivesAudio: Bool) {
@@ -1465,13 +1528,13 @@ final class SessionController: Identifiable {
                             guard let self, self.microphone === sender else { return }
                             sender.stop()
                             self.microphone = nil
-                            self.alert = AlertState(String(localized: "Can’t Use the Microphone"), error: error)
+                            self.alert = AlertState(String(localized: "Microphone Unavailable"), error: error)
                         }
                     })
                 sender.start()
                 microphone = sender
             } catch {
-                alert = AlertState(String(localized: "Can’t Use the Microphone"), error: error)
+                alert = AlertState(String(localized: "Microphone Unavailable"), error: error)
             }
         }
     }
@@ -1479,8 +1542,8 @@ final class SessionController: Identifiable {
     private func alertMicrophoneDenied() {
         #if os(iOS)
         alert = AlertState(
-            title: String(localized: "Can’t Use the Microphone"),
-            message: String(localized: "Microphone access is turned off in Settings."),
+            title: String(localized: "Microphone Unavailable"),
+            message: String(localized: "Access is turned off for this app in Settings."),
             actions: [
                 AlertState.Action(label: String(localized: "Open Settings"), role: nil) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -1492,8 +1555,8 @@ final class SessionController: Identifiable {
         )
         #else
         alert = AlertState(
-            title: String(localized: "Can’t Use the Microphone"),
-            message: String(localized: "Microphone access is turned off in System Settings."),
+            title: String(localized: "Microphone Unavailable"),
+            message: String(localized: "Access is turned off for this app in System Settings."),
             actions: [
                 AlertState.Action(label: String(localized: "Open System Settings"), role: nil) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
@@ -1543,17 +1606,6 @@ final class SessionController: Identifiable {
     var pictureMatchesWindow: Bool {
         wantsVirtualDisplay && capabilities.contains(.virtualDisplay)
     }
-
-    #if os(iOS)
-    var preferredOrientation: UIInterfaceOrientationMask? {
-        guard credentials != nil, credentialPrompt == nil else { return nil }
-        let followsWindow = wantsVirtualDisplay && (capabilities.isEmpty || capabilities.contains(.virtualDisplay))
-        if !followsWindow, imageSize.width > 0, imageSize.height > 0 {
-            return imageSize.width < imageSize.height ? .portrait : .landscape
-        }
-        return .landscape
-    }
-    #endif
 
     func displayAreaDidChange(_ area: CGSize, scale: CGFloat, screen: CGSize) {
         guard area.width > 0, area.height > 0 else { return }
@@ -1611,40 +1663,49 @@ final class SessionController: Identifiable {
         return true
     }
 
-    func pasteFromDevice() {
+    var canPasteText: Bool { isControlling && capabilities.contains(.clipboard) }
+    var canPasteImages: Bool { canPasteText && info.dialect == .apple }
+
+    func pasteFromDevice(_ suppliedContent: ClipboardContent? = nil) {
         guard isControlling else { return }
         commandTapPending = false
-        let content = ClipboardAccess.readClipboard().content
+        let content = suppliedContent ?? ClipboardAccess.readClipboard().content
         guard !content.isEmpty, sendClipboard(content, pasting: true) else { return }
         textCursorMayHaveMoved()
     }
 
     @discardableResult
     private func sendClipboard(_ content: ClipboardContent, changeCount: Int = ClipboardAccess.changeCount, pasting: Bool = false) -> Bool {
+        guard let session else {
+            alert = AlertState(title: String(localized: "Clipboard Sync Failed"), message: String(localized: "Not connected."))
+            return false
+        }
         do {
-            guard let session else { throw MessageError("not connected") }
             try session.sendClipboard(content, pasting: pasting)
             syncedClipboardChangeCount = changeCount
             lastRemoteClipboard = content
             return true
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Send the Clipboard"), error: error)
+            alert = AlertState(String(localized: "Clipboard Sync Failed"), error: error)
             return false
         }
     }
 
     func getClipboardFromMac() {
         lastRemoteClipboard = nil
+        guard let session else {
+            alert = AlertState(title: String(localized: "Clipboard Sync Failed"), message: String(localized: "Not connected."))
+            return
+        }
         do {
-            guard let session else { throw MessageError("not connected") }
             try session.requestClipboard()
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Receive the Clipboard"), error: error)
+            alert = AlertState(String(localized: "Clipboard Sync Failed"), error: error)
         }
     }
 
     fileprivate func audioFailed(_ error: any Error) {
-        alert = AlertState(info.platform != .pc ? String(localized: "Can’t Play the Mac’s Sound") : String(localized: "Can’t Play the Computer’s Sound"), error: error)
+        alert = AlertState(String(localized: "Sound Unavailable"), error: error)
     }
 
     private func sendChord(_ chord: KeyChord) {
@@ -1667,16 +1728,46 @@ final class SessionController: Identifiable {
         setKeyboardVisible(!isKeyboardVisible)
     }
 
-    func keyboardVisibilityDidChange(_ visible: Bool) {
-        isKeyboardVisible = visible
-    }
-
     func setUsesHardwareKeyboard(_ uses: Bool) {
         usesHardwareKeyboard = uses
     }
 
     func toggleToolbar() {
-        withAnimation(.smoothCompat(duration: 0.25)) { isToolbarVisible.toggle() }
+        withAnimation(.smoothCompat(duration: 0.25)) {
+            isToolbarVisible.toggle()
+            if isToolbarVisible { isToolbarStashed = false }
+        }
+    }
+
+    func tapToolbarHandle() {
+        if isToolbarStashed {
+            withAnimation(.smoothCompat(duration: 0.25)) { isToolbarStashed = false }
+        } else {
+            toggleToolbar()
+        }
+    }
+
+    func updateSystemPointerHover(_ location: CGPoint?) {
+        activeSystemPointerLocation = location
+        refreshPointerNearToolbarHandle()
+    }
+
+    private func refreshPointerNearToolbarHandle() {
+        guard !isPointerLocked, let location = activeSystemPointerLocation, let handle = toolbarHandleFrame else {
+            wokenToolbarHandleFrame = nil
+            if isPointerNearToolbarHandle { isPointerNearToolbarHandle = false }
+            return
+        }
+        let margin: CGFloat = isPointerNearToolbarHandle ? 16 : 12
+        let near = [handle, wokenToolbarHandleFrame].contains { $0?.insetBy(dx: -margin, dy: -margin).contains(location) == true }
+        if near != isPointerNearToolbarHandle {
+            isPointerNearToolbarHandle = near
+            if !near { wokenToolbarHandleFrame = nil }
+        }
+        if near, isToolbarStashed {
+            wokenToolbarHandleFrame = handle
+            withAnimation(.smoothCompat(duration: 0.25)) { isToolbarStashed = false }
+        }
     }
 
     var canLockPointer: Bool {
@@ -1705,10 +1796,19 @@ final class SessionController: Identifiable {
         rememberState()
     }
 
+    #if os(iOS)
+    func updatePointerForTouchMode() {
+        if touchesNatively {
+            if !isSystemPointerOverPicture, !isPointerLocked { hidePointerForTouch() }
+        } else if isControlling {
+            updateLocalPointer(to: screen?.lastNativeTap ?? pointerPosition)
+        }
+    }
+    #endif
+
     func setZoomMode(_ on: Bool) {
         guard on != isZoomModeOn else { return }
         isZoomModeOn = on
-        if on, isToolbarVisible { toggleToolbar() }
     }
 
     var pointerLockCanResume: Bool {
@@ -1718,15 +1818,22 @@ final class SessionController: Identifiable {
     }
 
     private func reportSendFailure(_ name: String, error: (any Error)?) {
-        alert = AlertState(String(localized: "Couldn’t Send “\(name)”"), error: error)
+        alert = AlertState(String(localized: "File Transfer Failed"), item: name, error: error)
     }
 
 
-    func movePointer(to point: CGPoint) {
-        let clamped = clampToImage(point)
-        pointerPosition = clamped
+    private func updateLocalPointer(to point: CGPoint) {
+        #if os(iOS)
+        screen?.lastNativeTap = nil
+        #endif
+        pointerPosition = clampToImage(point)
         lastPointerMoveTime = CACurrentMediaTime()
-        pipeline.setCursorPosition(clamped, visible: true)
+        remotePointerVisible = true
+        pipeline.setCursorPosition(pointerPosition, visible: true)
+    }
+
+    func movePointer(to point: CGPoint) {
+        updateLocalPointer(to: point)
         guard isControlling else {
             updateAssistCursor()
             return
@@ -1734,8 +1841,25 @@ final class SessionController: Identifiable {
         sendPointer(buttons: pointerButtons)
     }
 
+    var automaticallyUsesNativeTouch: Bool {
+        #if os(iOS)
+        hasInputArea || PointerLock.hasTrackpad
+        #else
+        false
+        #endif
+    }
+
     var touchesNatively: Bool {
-        isNativeTouchOn && capabilities.contains(.touch) && isControlling
+        #if os(iOS)
+        if isKeyboardVisible && !hasInputArea { return false }
+        #endif
+        return isControlling && capabilities.contains(.touch) && (automaticallyUsesNativeTouch || isNativeTouchOn)
+    }
+
+    func hidePointerForTouch() {
+        guard remotePointerVisible else { return }
+        remotePointerVisible = false
+        pipeline.setCursorPosition(pointerPosition, visible: false)
     }
 
     func sendTouches(_ touches: [RemoteTouch]) {
@@ -1743,6 +1867,15 @@ final class SessionController: Identifiable {
         for touch in touches where touch.phase == .began {
             beginPointerInput()
             nativeTouchIDs.insert(touch.id)
+        }
+        // A touch hides the cursor of macOS 27.3, and ScreensharingAgent reports the cursor only on WindowServer's
+        // hidden and visible notifications, never its state when a viewer connects, so a cursor that an earlier session
+        // hid is never reported hidden (ScreensharingAgent 768.2.15.1, macOS 27.3 26C5035r,
+        // UUID 868B12DB-A6D8-3667-80D7-45F925D58C5E, CursorNotificationHandler 0x10002a488..0x10002a49c;
+        // screensharingd 768.2.15.1, UUID C204A2B3-CA54-3094-BF76-DD1A007EDF34,
+        // daemon_SSDaemon_CursorStateChanged_rpc 0x100008b74..0x100008b8c).
+        if touches.contains(where: { $0.phase == .began }) {
+            hidePointerForTouch()
         }
         session?.sendTouches(
             touches.map { touch in
@@ -1816,12 +1949,17 @@ final class SessionController: Identifiable {
         guard isControlling else { return }
         textCursorMayHaveMoved()
         guard pointerButtons.isEmpty, nativeTouchIDs.isEmpty else { return }
-        if info.platform == .pc, pressedKeys.values.contains(where: { ModifierKey(keysym: $0.keysym) == .command }) {
-            commandTapPending = false
+        if info.platform == .pc {
             var modifiers = Set(pressedKeys.values.compactMap { ModifierKey(keysym: $0.keysym) })
-            modifiers.remove(.command)
-            modifiers.insert(.control)
-            setSentModifiers(modifiers)
+            let automatic = KeyShortcuts.shared.automaticMapping
+            if !automatic || modifiers.contains(.command) {
+                commandTapPending = false
+                if automatic {
+                    modifiers.remove(.command)
+                    modifiers.insert(.control)
+                }
+                setSentModifiers(modifiers)
+            }
         }
         pointerModifiers = stickyModifiers.subtracting(lockedModifiers).subtracting(pressedModifiers)
         stickyModifiers = []
@@ -1865,15 +2003,19 @@ final class SessionController: Identifiable {
     func scroll(byPixels delta: CGPoint, phase: GesturePhase) {
         guard sendsGesturesToMac else { return }
         isScrollGliding = false
+        let direction: Double = reversesScrolling ? -1 : 1
         session?.sendScrollPhase(
-            x: Int(pointerPosition.x), y: Int(pointerPosition.y), deltaX: Double(delta.x), deltaY: Double(delta.y), phase: phase)
+            x: Int(pointerPosition.x), y: Int(pointerPosition.y), deltaX: Double(delta.x) * direction, deltaY: Double(delta.y) * direction,
+            phase: phase)
     }
 
     func startScrollMomentum(pixelsPerSecond velocity: CGPoint) {
         guard sendsGesturesToMac, hypot(velocity.x, velocity.y) > 50 else { return }
         isScrollGliding = true
+        let direction: Double = reversesScrolling ? -1 : 1
         session?.startScrollMomentum(
-            x: Int(pointerPosition.x), y: Int(pointerPosition.y), velocityX: Double(velocity.x), velocityY: Double(velocity.y))
+            x: Int(pointerPosition.x), y: Int(pointerPosition.y), velocityX: Double(velocity.x) * direction,
+            velocityY: Double(velocity.y) * direction)
     }
 
     func stopScrollMomentum() {
@@ -1898,7 +2040,9 @@ final class SessionController: Identifiable {
 
     func scroll(byPixels delta: CGPoint) {
         guard isControlling else { return }
-        session?.sendScroll(x: Int(pointerPosition.x), y: Int(pointerPosition.y), deltaX: Double(delta.x), deltaY: Double(delta.y))
+        let direction: Double = reversesScrolling ? -1 : 1
+        session?.sendScroll(
+            x: Int(pointerPosition.x), y: Int(pointerPosition.y), deltaX: Double(delta.x) * direction, deltaY: Double(delta.y) * direction)
     }
 
     private func clampToImage(_ point: CGPoint) -> CGPoint {
@@ -2046,7 +2190,9 @@ final class SessionController: Identifiable {
         if info.platform == .pc {
             commandTapPending = false
             var modifiers = held
-            if let shortcut, let output = KeyTranslations.output(for: shortcut), let chord = output.chord(for: .pc) {
+            if !KeyShortcuts.shared.automaticMapping {
+                modifiers = Set(held.map { KeyShortcuts.shared[modifier: $0] })
+            } else if let shortcut, let output = KeyTranslations.output(for: shortcut), let chord = output.chord(for: .pc) {
                 modifiers = Set(chord.modifiers)
                 if output.key != shortcut.key { key = chord.key }
             }
@@ -2071,15 +2217,18 @@ final class SessionController: Identifiable {
     }
 
     private func pressModifier(_ key: MacKey, id: Int, tappable: Bool) {
-        pressedKeys[id] = key
-        guard info.platform == .pc, let modifier = ModifierKey(keysym: key.keysym) else {
+        guard info.platform == .pc, let source = ModifierKey(keysym: key.keysym) else {
+            pressedKeys[id] = key
             send(key, down: true)
             return
         }
+        let modifier = KeyShortcuts.shared.automaticMapping ? source : KeyShortcuts.shared[modifier: source]
+        let output = modifier == source ? key : MacKey(keysym: modifier.keysym + (key.keysym - source.keysym))
+        pressedKeys[id] = output
         commandTapPending = tappable && modifier == .command
         guard modifier != .command, sentModifiers[modifier] == nil else { return }
-        sentModifiers[modifier] = key
-        send(key, down: true)
+        sentModifiers[modifier] = output
+        send(output, down: true)
     }
 
     private func release(_ key: MacKey) {
@@ -2175,11 +2324,13 @@ final class SessionController: Identifiable {
             do {
                 if !typed.isEmpty { try session?.sendText(typed) }
             } catch {
-                alert = AlertState(String(localized: "Some Characters Can’t Be Typed on “\(title)”"), error: error)
+                alert = AlertState(String(localized: "Typing Failed"), error: error)
                 return false
             }
             if !typable {
-                alert = AlertState(title: String(localized: "Some Characters Can’t Be Typed on “\(title)”"))
+                alert = AlertState(
+                    title: String(localized: "Typing Failed"),
+                    message: String(localized: "“\(title)” can’t receive emoji and some other characters, so they were skipped."))
             }
             return typable
         }
@@ -2190,7 +2341,7 @@ final class SessionController: Identifiable {
             do {
                 try session?.pasteText(text)
             } catch {
-                alert = AlertState(String(localized: "Some Characters Can’t Be Typed on “\(title)”"), error: error)
+                alert = AlertState(String(localized: "Typing Failed"), error: error)
                 return false
             }
         }
@@ -2198,7 +2349,7 @@ final class SessionController: Identifiable {
     }
 
     private func showSecureInputNotice() {
-        alert = AlertState(title: String(localized: "Password Fields Take Only English Characters"))
+        alert = AlertState(title: String(localized: "Typing Failed"), message: String(localized: "Password fields on the Mac accept only English characters."))
     }
 
     private func typeCharacter(_ character: Character) -> Bool {
@@ -2635,7 +2786,7 @@ nonisolated final class SessionEventSink: @unchecked Sendable {
     private var audioPlayer: AudioPlayer?
     private var isVideo = false
     private var sceneInBackground = false
-    weak var session: LibsharingRemoteSession?
+    weak var session: (any RemoteSession)?
 
     @MainActor
     init(controller: SessionController, pipeline: DisplayPipeline) {
@@ -2643,13 +2794,7 @@ nonisolated final class SessionEventSink: @unchecked Sendable {
         self.pipeline = pipeline
         debugInfo = controller.debugInfo
         decoder = VideoDecoder(
-            output: { [weak self, pipeline] frame in
-                guard let self, !self.isDetached else { return }
-                let timing = frame.timing
-                pipeline.setVideoFrame(frame) { [weak self] picture in
-                    self?.pictureReady(picture, arrival: timing.arrival, capture: timing.capture, composed: timing.composed)
-                }
-            },
+            output: { [weak self] frame in self?.sessionDecodedVideo(frame) },
             failure: { [weak self] in self?.session?.requestKeyframe() },
             unsupported: { [weak self] hdr, error in self?.onMain { $0.videoDecodingFailed(error, hdr: hdr) } }
         )
@@ -2730,6 +2875,10 @@ nonisolated final class SessionEventSink: @unchecked Sendable {
 
     func sessionVideoFormatChanged(_ format: VideoFormat) {
         decoder.setFormat(format)
+        sessionVideoStarted()
+    }
+
+    func sessionVideoStarted() {
         lock.lock()
         let started = !isVideo
         isVideo = true
@@ -2760,6 +2909,14 @@ nonisolated final class SessionEventSink: @unchecked Sendable {
 
     func sessionReceivedVideo(_ unit: VideoAccessUnit) {
         decoder.decode(unit)
+    }
+
+    func sessionDecodedVideo(_ frame: DecodedVideoFrame) {
+        guard !isDetached else { return }
+        let timing = frame.timing
+        pipeline.setVideoFrame(frame) { [weak self] picture in
+            self?.pictureReady(picture, arrival: timing.arrival, capture: timing.capture, composed: timing.composed)
+        }
     }
 
     func sessionAudioFormatChanged(_ format: AudioFormat) {

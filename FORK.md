@@ -1,6 +1,6 @@
 # Mac Pen Remote
 
-An independent Android fork of [Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing), based on commit `1241a8337625869b912c898e72d9aa71a8301b27`. This fork is not affiliated with the upstream author or Edovia Screens. The original GPL-3.0-or-later license and attribution remain in [LICENSE](LICENSE).
+An independent Android fork of [Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing), based on commit `da5b851dc45c7f396a89cafaadcb6fb311c7f26a`. This fork is not affiliated with the upstream author or Edovia Screens. The original GPL-3.0-or-later license and attribution remain in [LICENSE](LICENSE).
 
 ## Pen controls
 
@@ -43,7 +43,7 @@ This is recovery, not UDP tunneling: it cannot make Apple's High Performance med
 
 ## Build and validate
 
-Requires the upstream Android toolchain (JDK 17 or later, Android SDK 37, Android NDK) and Go 1.26.8 or later.
+Requires the upstream Android toolchain (JDK 21, Android SDK 37, Android NDK, Kotlin CLI 2.4.10 on PATH with KOTLIN_HOME set) and Go 1.27.5 or later.
 
 ```sh
 make lib_android

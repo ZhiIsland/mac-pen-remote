@@ -2,19 +2,6 @@ package io.nekohasekai.screensharing.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,23 +12,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.dp
-import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
 import io.nekohasekai.screensharing.app.AlertHost
 import io.nekohasekai.screensharing.app.AlertState
+import io.nekohasekai.screensharing.app.BackButton
 import io.nekohasekai.screensharing.app.FormButton
 import io.nekohasekai.screensharing.app.PageScaffold
 import io.nekohasekai.screensharing.app.slideTransition
 import io.nekohasekai.screensharing.discovery.NearbyBrowser
 import io.nekohasekai.screensharing.model.Computer
+import io.nekohasekai.screensharing.model.ComputerEndpoint
+import io.nekohasekai.screensharing.model.NetworkConfiguration
 import io.nekohasekai.screensharing.model.RemoteLink
 import io.nekohasekai.screensharing.session.LoginCheck
 import io.nekohasekai.screensharing.session.ProbeResult
@@ -53,7 +36,9 @@ import io.nekohasekai.screensharing.session.SessionFailure
 import io.nekohasekai.screensharing.session.SessionMemory
 import io.nekohasekai.screensharing.session.SessionRoute
 import io.nekohasekai.screensharing.sessionui.OtherConnectionSection
-import io.nekohasekai.screensharing.sessionui.title
+import io.nekohasekai.screensharing.sessionui.SetupProblem
+import io.nekohasekai.screensharing.sessionui.SignInFields
+import io.nekohasekai.screensharing.sessionui.alert
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -70,10 +55,10 @@ data class NewComputer(
             password = account?.password ?: "",
             authenticates = account != null,
             model = model ?: "",
-            trustedFingerprint = check.fingerprint,
+            trustedFingerprint = check.fingerprint.ifEmpty { server.fingerprint },
             usesHighPerformance = check.supportsHighPerformance,
             usesNativeTouch = SessionMemory.defaultUsesNativeTouch,
-        )
+        ).withNetworkConfiguration(NetworkConfiguration.defaultConfiguration(server.address.kind))
         return SignedInComputer(saved, credentials, server.authentication)
     }
 }
@@ -87,13 +72,15 @@ data class SignedInComputer(
 private sealed interface SetupStep {
     data object ConnectTo : SetupStep
     data class SignIn(val computer: NewComputer) : SetupStep
+    data class Addresses(val computer: SignedInComputer, val endpoints: List<ComputerEndpoint>, val previous: SetupStep) : SetupStep
     data class Configure(val computer: SignedInComputer, val previous: SetupStep) : SetupStep
 
     val depth: Int
         get() = when (this) {
             ConnectTo -> 0
             is SignIn -> 1
-            is Configure -> 2
+            is Addresses -> 2
+            is Configure -> 3
         }
 }
 
@@ -117,15 +104,35 @@ fun ConnectionSetupView(link: RemoteLink?, connect: (SessionRoute) -> Unit, dism
                     link = link,
                     close = dismiss,
                     signIn = { step = SetupStep.SignIn(it) },
-                    signedIn = { step = SetupStep.Configure(it, SetupStep.ConnectTo) },
+                    signedIn = { step = SetupStep.Addresses(it, it.computer.endpoints, SetupStep.ConnectTo) },
                 )
             }
             is SetupStep.SignIn -> {
                 BackHandler { step = SetupStep.ConnectTo }
                 SetupSignInView(
                     computer = shown.computer,
-                    next = { signedIn, typed -> step = SetupStep.Configure(signedIn, SetupStep.SignIn(typed)) },
+                    next = { signedIn, typed -> step = SetupStep.Addresses(signedIn, signedIn.computer.endpoints, SetupStep.SignIn(typed)) },
                     back = { step = SetupStep.ConnectTo },
+                )
+            }
+            is SetupStep.Addresses -> {
+                val back = { step = shown.previous }
+                BackHandler(onBack = back)
+                AddressesView(
+                    endpoints = shown.endpoints,
+                    onEndpointsChange = { updated ->
+                        step = shown.copy(endpoints = updated)
+                    },
+                    computerName = shown.computer.computer.displayName,
+                    remoteProtocol = shown.computer.computer.remoteProtocol,
+                    usesHighPerformance = shown.computer.computer.usesHighPerformance,
+                    trustedFingerprint = shown.computer.computer.trustedFingerprint,
+                    credentials = shown.computer.credentials,
+                    back = back,
+                    setupNext = {
+                        val updatedComputer = shown.computer.copy(computer = shown.computer.computer.withEndpoints(shown.endpoints))
+                        step = SetupStep.Configure(updatedComputer, shown)
+                    },
                 )
             }
             is SetupStep.Configure -> {
@@ -149,7 +156,6 @@ private fun SetupSignInView(computer: NewComputer, next: (SignedInComputer, NewC
     var problem by remember { mutableStateOf<SetupProblem?>(null) }
     var alert by remember { mutableStateOf<AlertState?>(null) }
     val scope = rememberCoroutineScope()
-    val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     var focusesPassword by remember { mutableIntStateOf(0) }
 
@@ -158,7 +164,6 @@ private fun SetupSignInView(computer: NewComputer, next: (SignedInComputer, NewC
     val isValid = if (asksForUsername) trimmedUsername.isNotEmpty() else password.isNotEmpty()
 
     fun attempt(attempted: SessionCredentials, onFailure: (SessionFailure) -> Unit) {
-        if (task != null) return
         problem = null
         val typed = computer.copy(username = username, password = password)
         task = scope.launch {
@@ -177,14 +182,14 @@ private fun SetupSignInView(computer: NewComputer, next: (SignedInComputer, NewC
         if (!isValid) return
         val credentials = if (asksForUsername) SessionCredentials.Account(trimmedUsername, password) else SessionCredentials.VncPassword(password)
         attempt(credentials) { failure ->
-            problem = SetupProblem(failure, computer.server.address.host, asksForUsername)
+            problem = SetupProblem(failure, computer.name, computer.server.remoteProtocol, asksForUsername)
             if (failure.kind == SessionFailure.Kind.AuthenticationFailed) focusesPassword++
         }
     }
 
     fun signInWith(account: SessionCredentials) {
         attempt(account) { failure ->
-            alert = AlertState.failure(failure.title(computer.name, computer.server.remoteProtocol), failure.message)
+            alert = failure.alert(computer.name, computer.server.remoteProtocol)
         }
     }
 
@@ -192,86 +197,34 @@ private fun SetupSignInView(computer: NewComputer, next: (SignedInComputer, NewC
         if (focusesPassword > 0) passwordFocus.requestFocus()
     }
 
-    LaunchedEffect(Unit) {
-        withFrameNanos {}
-        if (asksForUsername && trimmedUsername.isEmpty()) usernameFocus.requestFocus() else passwordFocus.requestFocus()
-    }
-
     PageScaffold(
         title = computer.name,
         navigationIcon = {
-            IconButton(onClick = back) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.home_back))
-            }
+            BackButton(onClick = back)
         },
     ) {
-        if (asksForUsername) {
-            OutlinedTextField(
-                value = username,
-                onValueChange = {
-                    username = it
-                    problem = null
-                },
-                modifier = FieldModifier.focusRequester(usernameFocus),
-                enabled = task == null,
-                label = { Text(stringResource(R.string.home_user_name)) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(onAny = { passwordFocus.requestFocus() }),
-                singleLine = true,
-            )
-        }
-        PasswordField(
-            value = password,
-            onValueChange = {
+        SignInFields(
+            computerName = computer.name,
+            asksForUsername = asksForUsername,
+            username = username,
+            onUsernameChange = {
+                username = it
+                problem = null
+            },
+            password = password,
+            onPasswordChange = {
                 password = it
                 problem = null
             },
-            label = stringResource(R.string.home_password),
-            focusRequester = passwordFocus,
-            imeAction = ImeAction.Go,
-            onImeAction = ::signIn,
-            enabled = task == null,
+            signingIn = task != null,
+            problem = problem,
+            signIn = ::signIn,
+            passwordFocus = passwordFocus,
         )
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            val shownProblem = problem
-            when {
-                task != null -> InlineProgress(stringResource(R.string.home_signing_in))
-                shownProblem != null -> SetupProblemView(shownProblem)
-                else -> Text(
-                    stringResource(if (asksForUsername) R.string.home_sign_in_account else R.string.home_sign_in_password, computer.name),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
         FormButton(stringResource(R.string.home_next), enabled = task == null && isValid, onClick = ::signIn)
         if (asksForUsername) {
             OtherConnectionSection(computerID = null, signIn = ::signInWith, enabled = task == null)
         }
     }
     AlertHost(alert) { alert = null }
-}
-
-data class SetupProblem(val summary: String, val error: String = "") {
-    constructor(failure: SessionFailure, host: String, asksForUsername: Boolean) : this(summary(failure, host, asksForUsername), failure.message)
-
-    private companion object {
-        fun summary(failure: SessionFailure, host: String, asksForUsername: Boolean): String = when (failure.kind) {
-            SessionFailure.Kind.AuthenticationFailed -> App.instance.getString(if (asksForUsername) R.string.home_wrong_account else R.string.home_wrong_password)
-            SessionFailure.Kind.HostNotFound -> App.instance.getString(R.string.home_cant_find, host)
-            else -> App.instance.getString(R.string.home_cant_connect, host)
-        }
-    }
-}
-
-@Composable
-fun SetupProblemView(problem: SetupProblem, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(problem.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        if (problem.error.isNotEmpty()) {
-            SelectionContainer {
-                Text(problem.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
 }

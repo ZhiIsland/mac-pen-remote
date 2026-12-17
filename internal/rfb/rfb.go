@@ -80,16 +80,15 @@ type Options struct {
 	Username string
 	Password string
 
-	SecurityTypes        []SecurityType
+	Methods              []Method
 	ClientName           string
 	AllowUnverifiedLogin bool
-	VerifyServerKey      func(fingerprint string) error
+	VerifyServerKey      func(fingerprint string, authenticated bool) error
 
 	Quality             Quality
 	Mode                Mode
 	Clipboard           bool
 	DecoderMaxPixelRate int64
-	MaximumFrameRate    int
 
 	AutomaticUpdates bool
 	UpdateInterval   time.Duration

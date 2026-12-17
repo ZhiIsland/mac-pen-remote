@@ -35,11 +35,12 @@ enum PointerLock {
         return mice.isConnected
     }
 
-    static let mice = ConnectedMice()
-
-    private static func prefersLock(_ scene: UIWindowScene) -> Bool {
-        requests.contains(scene) && !GCMouse.mice().isEmpty
+    static var hasTrackpad: Bool {
+        install()
+        return mice.hasTrackpad
     }
+
+    private static let mice = ConnectedMice()
 
     private static func update(_ scene: UIWindowScene) {
         for window in scene.windows {
@@ -59,25 +60,29 @@ enum PointerLock {
             typealias Getter = @convention(c) (UIViewController, Selector) -> Bool
             let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
             let getter: @convention(block) (UIViewController) -> Bool = { controller in
-                if let scene = controller.viewIfLoaded?.window?.windowScene, prefersLock(scene) { return true }
+                if mice.isConnected, let scene = controller.viewIfLoaded?.window?.windowScene, requests.contains(scene) { return true }
                 return original(controller, selector)
             }
             method_setImplementation(method, imp_implementationWithBlock(getter))
         }
-        GCMouse.mice().forEach(attach)
-        NotificationCenter.default.addObserver(forName: .GCMouseDidConnect, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                GCMouse.mice().forEach(attach)
-                mice.isConnected = !GCMouse.mice().isEmpty
-                requests.allObjects.forEach(update)
+        updateMice()
+        for name in [Notification.Name.GCMouseDidConnect, .GCMouseDidDisconnect] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { updateMice() }
             }
         }
-        NotificationCenter.default.addObserver(forName: .GCMouseDidDisconnect, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                mice.isConnected = !GCMouse.mice().isEmpty
-                requests.allObjects.forEach(update)
-            }
+    }
+
+    private static func updateMice() {
+        let devices = GCMouse.mice()
+        devices.forEach(attach)
+        mice.isConnected = !devices.isEmpty
+        mice.hasTrackpad = devices.contains { device in
+            if device.mouseInput?.allTouchpads.isEmpty == false { return true }
+            let name = device.vendorName?.lowercased() ?? ""
+            return name.contains("trackpad") || name.contains("touchpad") || name.contains("magic keyboard")
         }
+        requests.allObjects.forEach(update)
     }
 
     private static func attach(_ mouse: GCMouse) {
@@ -102,7 +107,8 @@ enum PointerLock {
 
 @Perceptible
 final class ConnectedMice {
-    fileprivate(set) var isConnected = !GCMouse.mice().isEmpty
+    fileprivate(set) var isConnected = false
+    fileprivate(set) var hasTrackpad = false
 }
 
 struct PointerLockRequest: UIViewRepresentable {

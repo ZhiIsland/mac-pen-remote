@@ -2,17 +2,6 @@ import Foundation
 import GRDB
 import Perception
 
-struct StoredComputer {
-    var username: String
-    var password: String?
-    var memory: SessionMemory
-    var networkConfiguration: NetworkConfiguration
-    var device: DeviceInfo?
-    var usesHighPerformance: Bool
-    var keyboardSources: [String]
-    var trustedFingerprint: String
-}
-
 enum PasswordUpdate {
     case keep
     case save(String)
@@ -41,6 +30,13 @@ final class ComputerStore {
     static let shared = ComputerStore()
 
     private(set) var computers: [Computer] = []
+
+    var orderedComputers: [Computer] {
+        let positions = Dictionary(AppSettings.shared.computerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        return computers.enumerated()
+            .sorted { (positions[$0.element.id] ?? .max, $0.offset) < (positions[$1.element.id] ?? .max, $1.offset) }
+            .map(\.element)
+    }
     private let database = AppDatabase.shared
     @PerceptionIgnored private var observation: AnyDatabaseCancellable?
 
@@ -48,7 +44,7 @@ final class ComputerStore {
         observation = ValueObservation
             .tracking { try Computer.order(Column("createdAt")).fetchAll($0) }
             .start(in: database, scheduling: .immediate) { error in
-                StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+                StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             } onChange: { [weak self] computers in
                 self?.computers = computers
             }
@@ -58,30 +54,16 @@ final class ComputerStore {
         do {
             return try database.read { try Computer.fetchOne($0, key: id) }
         } catch {
-            StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+            StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             return nil
         }
-    }
-
-    func stored(_ id: UUID) -> StoredComputer? {
-        guard let computer = computer(id) else { return nil }
-        return StoredComputer(
-            username: computer.username,
-            password: computer.authenticates ? computer.password : nil,
-            memory: computer.memory,
-            networkConfiguration: computer.networkConfiguration,
-            device: computer.model.isEmpty ? nil : DeviceInfo(model: computer.model, enclosureColor: computer.enclosureColor),
-            usesHighPerformance: computer.usesHighPerformance,
-            keyboardSources: computer.keyboardSources,
-            trustedFingerprint: computer.trustedFingerprint
-        )
     }
 
     func computer(at address: ComputerAddress, remoteProtocol: RemoteProtocol, username: String?) -> Computer? {
         do {
             return try database.read { try Self.computer(in: $0, at: address, remoteProtocol: remoteProtocol, username: username) }
         } catch {
-            StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+            StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             return nil
         }
     }
@@ -90,7 +72,7 @@ final class ComputerStore {
         -> Computer?
     {
         let computers = try Computer.order(Column("createdAt")).fetchAll(db).filter {
-            $0.remoteProtocol == remoteProtocol && $0.address.matches(address)
+            $0.remoteProtocol == remoteProtocol && $0.endpoints.contains { $0.address.matches(address) }
         }
         guard let username else { return computers.first }
         return computers.first { $0.username == username } ?? computers.first { $0.username.isEmpty }
@@ -170,7 +152,7 @@ final class ComputerStore {
     }
 
     private func update(_ id: UUID, _ modify: (inout Computer) -> Void) throws {
-        return try database.write { db in
+        try database.write { db in
             guard var computer = try Computer.fetchOne(db, key: id) else { return }
             try computer.updateChanges(db, modify: modify)
         }

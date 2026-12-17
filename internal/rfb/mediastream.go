@@ -2,13 +2,13 @@ package rfb
 
 import (
 	"encoding/binary"
-	"errors"
 	"net"
 	"slices"
 	"sync/atomic"
 
-	"github.com/nekohasekai/open-screen-sharing/internal/rfb/media"
 	E "github.com/sagernet/sing/common/exceptions"
+
+	"github.com/nekohasekai/open-screen-sharing/internal/rfb/media"
 )
 
 type mediaSession struct {
@@ -16,10 +16,10 @@ type mediaSession struct {
 	stream          *media.Stream
 	sink            media.Sink
 	starting        bool
+	reconfiguring   bool
 	unanswered      bool
 	reoffer         bool
 	portsSeen       bool
-	portsPayload    []byte
 	ports           media.Ports
 	videoArrived    atomic.Bool
 	suppressStopped atomic.Bool
@@ -58,43 +58,15 @@ func (s *mediaSink) StreamStopped(err error) {
 	go s.client.endMediaSession(s.session, err)
 }
 
-func canRetryMediaStart(session *mediaSession, err error) bool {
-	if session.videoArrived.Load() {
-		return false
-	}
-	refusal, ok := errors.AsType[*media.ServerError](err)
-	return ok && (refusal.Type != media.ServerErrorBusy || refusal.SubCode != media.ServerErrorBusySubCode)
-}
-
 func (c *Client) endMediaSession(session *mediaSession, cause error) {
 	defer session.stream.Close()
 	c.mediaLifecycle.Lock()
 	c.access.Lock()
-	current := c.media == session
-	hasPorts := len(session.portsPayload) != 0
-	c.access.Unlock()
-	if !current {
+	if c.media != session {
+		c.access.Unlock()
 		c.mediaLifecycle.Unlock()
 		return
 	}
-	if !c.closed.Load() && hasPorts && canRetryMediaStart(session, cause) {
-		fallback, err := session.offer.LegacyFallback()
-		if err != nil {
-			cause = E.Errors(cause, err)
-		} else if fallback != nil {
-			retry, err := c.startMediaSessionLocked(fallback, session.sink, session)
-			if err != nil && retry != nil {
-				defer retry.stream.Close()
-			}
-			if err == nil {
-				c.logger.Debug("retry media stream with compatible offer", "error", cause)
-				c.mediaLifecycle.Unlock()
-				return
-			}
-			cause = E.Errors(cause, err)
-		}
-	}
-	c.access.Lock()
 	c.media = nil
 	c.mediaStopping = true
 	_ = c.releaseDisplayChangesLocked()
@@ -103,11 +75,9 @@ func (c *Client) endMediaSession(session *mediaSession, cause error) {
 		c.logger.Debug("return to RFB pictures", "error", err)
 	}
 	c.mediaLifecycle.Unlock()
-	defer func() {
-		c.access.Lock()
-		c.mediaStopping = false
-		c.access.Unlock()
-	}()
+	c.access.Lock()
+	c.mediaStopping = false
+	c.access.Unlock()
 	session.notifyStopped(cause)
 }
 
@@ -115,18 +85,13 @@ func (c *Client) StartMediaStream(options media.OfferOptions, sink media.Sink) e
 	if !c.info.Accepts(media.ClientMessageMediaStream) {
 		return E.New("rfb: the server does not offer a media stream")
 	}
-	if options.DecoderMaxPixelRate == 0 {
-		options.DecoderMaxPixelRate = c.options.DecoderMaxPixelRate
-	}
-	if options.MaximumFrameRate == 0 {
-		options.MaximumFrameRate = c.options.MaximumFrameRate
-	}
+	options.DecoderMaxPixelRate = c.options.DecoderMaxPixelRate
 	offer, err := media.NewOffer(options)
 	if err != nil {
 		return err
 	}
 	c.mediaLifecycle.Lock()
-	session, err := c.startMediaSessionLocked(offer, sink, nil)
+	session, err := c.startMediaSessionLocked(offer, sink)
 	c.mediaLifecycle.Unlock()
 	if err != nil && session != nil {
 		_ = session.stream.Close()
@@ -134,31 +99,31 @@ func (c *Client) StartMediaStream(options media.OfferOptions, sink media.Sink) e
 	return err
 }
 
-func (c *Client) startMediaSessionLocked(offer *media.Offer, sink media.Sink, previous *mediaSession) (*mediaSession, error) {
+func (c *Client) startMediaSessionLocked(offer *media.Offer, sink media.Sink) (*mediaSession, error) {
 	if c.closed.Load() {
 		return nil, net.ErrClosed
 	}
 	c.access.Lock()
-	if c.media != previous || c.mediaStopping {
+	if c.media != nil || c.mediaStopping {
 		c.access.Unlock()
 		return nil, E.New("rfb: the media stream is already running")
-	}
-	var portsPayload []byte
-	var ports media.Ports
-	if previous != nil {
-		portsPayload = append([]byte(nil), previous.portsPayload...)
-		ports = previous.ports
 	}
 	c.access.Unlock()
 	remote := c.conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr()
 	local := c.conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr()
-	session := &mediaSession{
-		offer: offer, sink: sink, starting: true,
-		portsPayload: portsPayload, ports: ports, portsSeen: previous != nil, unanswered: previous != nil,
-	}
+	session := &mediaSession{offer: offer, sink: sink, starting: true}
 	session.stream = media.NewStream(media.StreamConfig{
 		Offer: offer, Remote: remote, Local: local,
 		Sink: &mediaSink{Sink: sink, client: c, session: session},
+		Restart: func() bool {
+			c.access.Lock()
+			defer c.access.Unlock()
+			if c.media != session || c.virtualDisplay == nil {
+				return false
+			}
+			c.logger.Warn("media stream is silent after the answer, reconfiguring the virtual display")
+			return c.reconfigureVirtualDisplayLocked() == nil
+		},
 	})
 	c.access.Lock()
 	c.media = session
@@ -166,22 +131,9 @@ func (c *Client) startMediaSessionLocked(offer *media.Offer, sink media.Sink, pr
 	c.mediaStarted = true
 	request, hdr := c.virtualDisplay, c.hdr
 	c.access.Unlock()
-	var err error
-	if previous != nil {
-		err = session.stream.HandleRectangle(portsPayload)
-		if err == nil {
-			c.sizeOfferForDisplay(offer)
-			err = c.send(offer.Message())
-		}
-	} else {
-		err = c.SetMediaStream(true)
-	}
-	if err == nil && previous == nil && restarted && request != nil {
-		var message []byte
-		message, err = c.displayConfiguration(*request, hdr)
-		if err == nil {
-			err = c.send(message)
-		}
+	err := c.SetMediaStream(true)
+	if err == nil && restarted && request != nil {
+		err = c.outbox.Push(c.displayConfiguration(*request, hdr), false)
 	}
 	if err != nil {
 		c.access.Lock()
@@ -257,6 +209,7 @@ func (c *Client) receiveMediaStream() error {
 		switch messageType {
 		case 1:
 			session.portsSeen = true
+			session.reconfiguring = false
 			// ScreenSharing ignores a ports message while mediaStreamMessage1Received is set,
 			// and clears the flag on the answer (ScreenSharing 776.27, macOS 27.0.1 26A434,
 			// UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50, -[SSSession handleAVCMediaEncoding:]
@@ -300,7 +253,6 @@ func (c *Client) receiveMediaStream() error {
 	if messageType == 1 {
 		c.access.Lock()
 		if c.media == session {
-			session.portsPayload = append([]byte(nil), payload...)
 			session.ports = *ports
 		}
 		c.access.Unlock()
@@ -312,7 +264,7 @@ func (c *Client) receiveMediaStream() error {
 		if c.media != session {
 			return nil
 		}
-		return c.send(session.offer.Message())
+		return c.outbox.Push(session.offer.Message(), false)
 	}
 	return nil
 }

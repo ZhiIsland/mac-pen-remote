@@ -15,15 +15,16 @@ struct NewComputer: Hashable {
         saved.password = account?.password ?? ""
         saved.authenticates = account != nil
         saved.model = model ?? ""
-        saved.trustedFingerprint = check.fingerprint
+        saved.trustedFingerprint = check.fingerprint.isEmpty ? server.fingerprint : check.fingerprint
         saved.usesHighPerformance = check.supportsHighPerformance
+        saved.networkConfiguration = .defaultConfiguration(for: server.address.kind)
         saved.usesNativeTouch = SessionMemory.defaultUsesNativeTouch
         return SignedInComputer(computer: saved, credentials: credentials, server: server.authentication)
     }
 }
 
 struct SignedInComputer: Hashable {
-    let computer: Computer
+    var computer: Computer
     let credentials: SessionCredentials
     let server: ServerAuthentication?
 }
@@ -39,62 +40,177 @@ struct ConnectionSetupView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(NearbyBrowser.self) private var nearby
+    @State private var text = ""
+    @State private var opensLink = true
     @State private var signingIn: NewComputer?
     @State private var isSigningIn = false
     @State private var signedIn: SignedInComputer?
+    @State private var endpoints: [ComputerEndpoint] = []
+    @State private var isShowingDirectAddresses = false
+    @State private var isShowingSignInAddresses = false
+    @State private var isConfiguringDirect = false
+    @State private var isConfiguringSignIn = false
     @State private var detent = SheetDetent.medium
 
     var body: some View {
-        Group {
-            if let signedIn {
-                ComputerEditor(
-                    computer: signedIn.computer,
-                    setup: ComputerEditor.Setup(
-                        credentials: signedIn.credentials,
-                        server: signedIn.server,
-                        connect: connect
-                    )
-                )
-                .transition(Self.pushTransition)
-            } else {
-                NavigationStackCompat {
-                    ConnectToView(link: link, close: { dismiss() }, signIn: signIn, signedIn: configure)
-                        .navigationDestinationCompat(isPresented: $isSigningIn) {
-                            if let signingIn {
-                                SetupSignInView(computer: signingIn, next: configure)
-                            }
-                        }
-                }
-            }
+        NavigationStackCompat {
+            #if os(macOS)
+            macOSContent
+            #else
+            iOSContent
+            #endif
         }
         .phonePresentationDetents([.medium, .large], selection: $detent)
         .onAppear { nearby.start() }
         .onDisappear { nearby.stop() }
     }
 
-    private static var pushTransition: AnyTransition {
-        if #available(iOS 16, *) {
-            .push(from: .trailing)
-        } else {
-            .move(edge: .trailing)
+    #if os(iOS)
+    private var iOSContent: some View {
+        ConnectToView(
+            link: link,
+            text: $text,
+            opensLink: $opensLink,
+            close: { dismiss() },
+            signIn: signIn,
+            signedIn: completeDirectSignIn
+        )
+        .navigationDestinationCompat(isPresented: $isSigningIn) {
+            if let signingIn {
+                SetupSignInView(computer: signingIn, next: completeSignIn)
+                    .navigationDestinationCompat(isPresented: $isShowingSignInAddresses) {
+                        addressesDestination(isConfiguring: $isConfiguringSignIn)
+                    }
+            }
         }
+        .navigationDestinationCompat(isPresented: $isShowingDirectAddresses) {
+            addressesDestination(isConfiguring: $isConfiguringDirect)
+        }
+    }
+
+    @ViewBuilder
+    private func addressesDestination(isConfiguring: Binding<Bool>) -> some View {
+        if let signedIn {
+            AddressesView(
+                endpoints: $endpoints,
+                computerName: signedIn.computer.displayName,
+                remoteProtocol: signedIn.computer.remoteProtocol,
+                usesHighPerformance: signedIn.computer.usesHighPerformance,
+                trustedFingerprint: signedIn.computer.trustedFingerprint,
+                credentials: signedIn.credentials,
+                setupNext: { isConfiguring.wrappedValue = true }
+            )
+            .navigationDestinationCompat(isPresented: isConfiguring) {
+                configuredEditor(signedIn)
+            }
+        }
+    }
+    #else
+    @ViewBuilder
+    private var macOSContent: some View {
+        if isSigningIn, isShowingSignInAddresses, isConfiguringSignIn, let signedIn {
+            configuredEditor(signedIn, back: { isConfiguringSignIn = false })
+        } else if !isSigningIn, isShowingDirectAddresses, isConfiguringDirect, let signedIn {
+            configuredEditor(signedIn, back: { isConfiguringDirect = false })
+        } else if isSigningIn, isShowingSignInAddresses, let signedIn {
+            AddressesView(
+                endpoints: $endpoints,
+                computerName: signedIn.computer.displayName,
+                remoteProtocol: signedIn.computer.remoteProtocol,
+                usesHighPerformance: signedIn.computer.usesHighPerformance,
+                trustedFingerprint: signedIn.computer.trustedFingerprint,
+                credentials: signedIn.credentials,
+                setupNext: { isConfiguringSignIn = true },
+                setupBack: { isShowingSignInAddresses = false }
+            )
+        } else if !isSigningIn, isShowingDirectAddresses, let signedIn {
+            AddressesView(
+                endpoints: $endpoints,
+                computerName: signedIn.computer.displayName,
+                remoteProtocol: signedIn.computer.remoteProtocol,
+                usesHighPerformance: signedIn.computer.usesHighPerformance,
+                trustedFingerprint: signedIn.computer.trustedFingerprint,
+                credentials: signedIn.credentials,
+                setupNext: { isConfiguringDirect = true },
+                setupBack: { isShowingDirectAddresses = false }
+            )
+        } else if isSigningIn, let signingIn {
+            SetupSignInView(
+                computer: signingIn,
+                back: { isSigningIn = false },
+                next: completeSignIn
+            )
+        } else {
+            ConnectToView(
+                link: link,
+                text: $text,
+                opensLink: $opensLink,
+                close: { dismiss() },
+                signIn: signIn,
+                signedIn: completeDirectSignIn
+            )
+        }
+    }
+    #endif
+
+    private func configuredEditor(_ signedIn: SignedInComputer, back: (() -> Void)? = nil) -> ComputerEditor {
+        var configured = signedIn.computer
+        configured.endpoints = endpoints
+        #if os(macOS)
+        let setup = ComputerEditor.Setup(
+            credentials: signedIn.credentials,
+            server: signedIn.server,
+            connect: connect,
+            close: { dismiss() },
+            back: back
+        )
+        #else
+        let setup = ComputerEditor.Setup(
+            credentials: signedIn.credentials,
+            server: signedIn.server,
+            connect: connect,
+            close: { dismiss() }
+        )
+        #endif
+        return ComputerEditor(computer: configured, setup: setup)
     }
 
     private func signIn(_ computer: NewComputer) {
         signingIn = computer
+        isShowingSignInAddresses = false
+        isConfiguringSignIn = false
         isSigningIn = true
     }
 
-    private func configure(_ computer: SignedInComputer) {
-        withAnimation {
-            detent = .large
-            signedIn = computer
+    private func completeSignIn(_ computer: SignedInComputer) {
+        detent = .large
+        switch computer.credentials {
+        case .account(let username, let password):
+            signingIn?.username = username
+            signingIn?.password = password
+        case .vncPassword(let password):
+            signingIn?.password = password
+        case .askForPermission, .noAuthentication:
+            break
         }
+        signedIn = computer
+        endpoints = computer.computer.endpoints
+        isConfiguringSignIn = false
+        isShowingSignInAddresses = true
+    }
+
+    private func completeDirectSignIn(_ computer: SignedInComputer) {
+        detent = .large
+        signedIn = computer
+        endpoints = computer.computer.endpoints
+        isConfiguringDirect = false
+        isShowingDirectAddresses = true
     }
 }
 
 struct SetupSignInView: View {
     let computer: NewComputer
+    var back: (() -> Void)?
     let next: (SignedInComputer) -> Void
 
     @State private var username: String
@@ -102,16 +218,12 @@ struct SetupSignInView: View {
     @State private var task: Task<Void, Never>?
     @State private var problem: SetupProblem?
     @State private var alert: AlertState?
-    @FocusState private var focusedField: Field?
+    @FocusState private var focusedField: SignInField?
     @Environment(\.dismiss) private var dismiss
 
-    enum Field {
-        case username
-        case password
-    }
-
-    init(computer: NewComputer, next: @escaping (SignedInComputer) -> Void) {
+    init(computer: NewComputer, back: (() -> Void)? = nil, next: @escaping (SignedInComputer) -> Void) {
         self.computer = computer
+        self.back = back
         self.next = next
         _username = State(initialValue: computer.username)
         _password = State(initialValue: computer.password)
@@ -121,48 +233,16 @@ struct SetupSignInView: View {
         computer.server.authentication.account
     }
 
-    private var trimmedUsername: String {
-        username.trimmingCharacters(in: .whitespaces)
-    }
-
-    private var isValid: Bool {
-        asksForUsername ? !trimmedUsername.isEmpty : !password.isEmpty
-    }
-
-    private var credentials: SessionCredentials {
-        asksForUsername ? .account(username: trimmedUsername, password: password) : .vncPassword(password)
+    private var credentials: SessionCredentials? {
+        SignInFields.credentials(asksForUsername: asksForUsername, username: username, password: password)
     }
 
     var body: some View {
         SheetForm(Text(verbatim: computer.name)) {
-            Section {
-                if asksForUsername {
-                    TextField("User Name", text: $username)
-                        .textContentType(.oneTimeCode)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .username)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = .password }
-                }
-                SecureField("Password", text: $password)
-                    .textContentType(.oneTimeCode)
-                    .focused($focusedField, equals: .password)
-                    .submitLabel(.go)
-                    .onSubmit(signIn)
-            } footer: {
-                if task != nil {
-                    InlineProgress("Signing In…")
-                } else if let problem {
-                    SetupProblemView(problem: problem)
-                } else if asksForUsername {
-                    Text("Enter the user name and password to sign in to “\(computer.name)”.")
-                } else {
-                    Text("Enter the password to sign in to “\(computer.name)”.")
-                }
-            }
+            SignInFields(
+                computerName: computer.name, asksForUsername: asksForUsername, username: $username, password: $password,
+                isSigningIn: task != nil, problem: problem, focusedField: $focusedField, signIn: signIn
+            )
             .disabled(task != nil)
             if asksForUsername {
                 OtherConnectionSection(computerID: nil, signIn: signIn(with:))
@@ -172,17 +252,23 @@ struct SetupSignInView: View {
         .toolbar {
             #if os(macOS)
             ToolbarItem(placement: .cancellationAction) {
-                Button("Back") { dismiss() }
+                Button("Back") {
+                    if let back {
+                        back()
+                    } else {
+                        dismiss()
+                    }
+                }
             }
             #endif
             ToolbarItem(placement: .confirmationAction) {
                 Button("Next", action: signIn)
-                    .disabled(task != nil || !isValid)
+                    .disabled(task != nil || credentials == nil)
             }
         }
         .alert($alert)
         .onAppear {
-            focusedField = asksForUsername && trimmedUsername.isEmpty ? .username : .password
+            focusedField = SignInFields.initialField(asksForUsername: asksForUsername, username: username)
         }
         .onDisappear {
             task?.cancel()
@@ -193,18 +279,17 @@ struct SetupSignInView: View {
     }
 
     private func signIn() {
-        guard isValid else { return }
+        guard let credentials else { return }
         attempt(credentials) { failure in
-            problem = SetupProblem(failure, host: computer.server.address.host, asksForUsername: asksForUsername)
+            problem = SetupProblem(
+                failure, computerName: computer.name, remoteProtocol: computer.server.remoteProtocol, asksForUsername: asksForUsername)
             focusedField = failure.kind == .authenticationFailed ? .password : nil
         }
     }
 
     private func signIn(with account: SessionCredentials) {
         attempt(account) { failure in
-            alert = AlertState(
-                failure.title(computerName: computer.name, remoteProtocol: computer.server.remoteProtocol),
-                errorMessage: failure.message)
+            alert = AlertState(failure, computerName: computer.name, remoteProtocol: computer.server.remoteProtocol)
         }
     }
 
@@ -222,42 +307,6 @@ struct SetupSignInView: View {
                 next(computer.signedIn(attempted, check: LoginCheck(supportsHighPerformance: false, fingerprint: "")))
             case .failure(let failure):
                 onFailure(failure)
-            }
-        }
-    }
-}
-
-struct SetupProblem {
-    var summary: String
-    var error = ""
-}
-
-extension SetupProblem {
-    init(_ failure: SessionFailure, host: String, asksForUsername: Bool) {
-        switch failure.kind {
-        case .authenticationFailed:
-            summary =
-                asksForUsername
-                ? String(localized: "The user name or password is incorrect.") : String(localized: "The password is incorrect.")
-        case .hostNotFound:
-            summary = String(localized: "Can’t find “\(host)”.")
-        default:
-            summary = String(localized: "Can’t connect to “\(host)”.")
-        }
-        error = failure.message
-    }
-}
-
-struct SetupProblemView: View {
-    let problem: SetupProblem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(problem.summary)
-                .foregroundStyle(.red)
-            if !problem.error.isEmpty {
-                Text(problem.error)
-                    .textSelection(.enabled)
             }
         }
     }

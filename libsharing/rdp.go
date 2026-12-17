@@ -1,7 +1,6 @@
 package libsharing
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
@@ -9,64 +8,48 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
-	"strings"
+
+	E "github.com/sagernet/sing/common/exceptions"
 
 	"github.com/nekohasekai/open-screen-sharing/internal/bgra"
 	"github.com/nekohasekai/open-screen-sharing/internal/rdp"
 	"github.com/nekohasekai/open-screen-sharing/internal/rfb"
-	E "github.com/sagernet/sing/common/exceptions"
 )
 
-func rdpOptions(o *SessionOptions, seen func(fingerprint string)) (rdp.Options, error) {
-	if o.LoginType != LoginAccount {
-		return rdp.Options{}, E.New("RDP signs in only with an account, not login type ", o.LoginType)
-	}
-	trusted := o.TrustedFingerprint
+func rdpOptions(o *SessionOptions, seen func(fingerprint string)) rdp.Options {
 	address := net.JoinHostPort(o.Host, strconv.Itoa(int(o.Port)))
 	var graphicsCache string
 	if o.CacheDirectory != "" {
-		name := sha256.Sum256([]byte(address))
+		cacheKey := o.CacheName
+		if cacheKey == "" {
+			cacheKey = address
+		}
+		name := sha256.Sum256([]byte(cacheKey))
 		graphicsCache = filepath.Join(o.CacheDirectory, "RDP", hex.EncodeToString(name[:8])+".gfxcache")
 	}
 	return rdp.Options{
-		Address:        address,
-		Username:       o.Username,
-		Password:       o.Password,
-		ClientName:     o.ClientName,
-		KeyboardLayout: uint32(o.KeyboardLayout),
-		Clipboard:      o.SharedClipboard,
-		Audio:          o.Audio,
-		Microphone:     o.Microphone,
-		KeepAlive:      o.KeepAlive,
-		DisableUDP:     o.DisableUDP,
-		GraphicsCache:  graphicsCache,
-		VerifyCertificate: func(fingerprint string, authenticated bool) error {
-			seen(fingerprint)
-			if !authenticated && trusted != "" && !strings.EqualFold(fingerprint, trusted) {
-				return E.Extend(rdp.ErrCertificateChanged, "fingerprint ", fingerprint, " is not the trusted ", trusted)
-			}
-			return nil
-		},
-		Logger: newLogger(),
-	}, nil
+		Address:           address,
+		Username:          o.Username,
+		Password:          o.Password,
+		ClientName:        o.ClientName,
+		KeyboardLayout:    uint32(o.KeyboardLayout),
+		Clipboard:         o.SharedClipboard,
+		Audio:             o.Audio,
+		Microphone:        o.Microphone,
+		KeepAlive:         o.KeepAlive,
+		DisableUDP:        o.DisableUDP,
+		GraphicsCache:     graphicsCache,
+		VerifyCertificate: verifyFingerprint(o.TrustedFingerprint, seen, rdp.ErrCertificateChanged),
+		Logger:            newLogger(),
+	}
 }
 
 func rdpLayout(width, height int, density float64) (int, int, int) {
 	return int(math.Round(float64(width) * density)), int(math.Round(float64(height) * density)), int(math.Round(density * 100))
 }
 
-func checkRDPLogin(ctx context.Context, options *SessionOptions) (string, error) {
-	var fingerprint string
-	rdpOptions, err := rdpOptions(options, func(seen string) { fingerprint = seen })
-	if err != nil {
-		return "", err
-	}
-	err = rdp.CheckLogin(ctx, rdpOptions)
-	return fingerprint, err
-}
-
-func newRDPServerInfo(info rdp.Info) *ServerInfo {
-	return &ServerInfo{
+func newRDPServerInfo(info rdp.Info) ServerInfo {
+	return ServerInfo{
 		Width:                    int32(info.Width),
 		Height:                   int32(info.Height),
 		Dialect:                  DialectRDP,
@@ -82,13 +65,13 @@ func newRDPServerInfo(info rdp.Info) *ServerInfo {
 	}
 }
 
-func newRDPDisplayList(width, height, scale int) *DisplayList {
+func newRDPDisplayList(width, height, scale int) DisplayList {
 	density := float64(scale) / 100
-	return &DisplayList{
+	return DisplayList{
 		Current:          AllDisplays,
 		FramebufferWidth: int32(width),
 		DesktopWidth:     int32(width),
-		displays: []*Display{{
+		Displays: []Display{{
 			DisplayID: 1, IsMain: true,
 			LogicalWidth: int32(math.Round(float64(width) / density)), LogicalHeight: int32(math.Round(float64(height) / density)),
 		}},
@@ -100,7 +83,7 @@ type rdpRemote struct {
 	logger *slog.Logger
 }
 
-func (r *rdpRemote) serverInfo() *ServerInfo {
+func (r *rdpRemote) serverInfo() ServerInfo {
 	return newRDPServerInfo(r.Info())
 }
 
@@ -150,13 +133,13 @@ func (r *rdpRemote) SendKeyCode(keyCode uint16, keyboardType int32, keysym uint3
 	return r.Client.SendKeyCode(keyCode, keyboardType == KeyboardISO, keysym, down)
 }
 
-func (r *rdpRemote) SetClipboard(clipboard *Clipboard) error {
-	text, _ := clipboard.text()
+func (r *rdpRemote) SetClipboard(clipboard Clipboard) error {
+	text, _ := clipboard.toRFB().Text()
 	return r.Client.SetClipboard(text)
 }
 
-func (r *rdpRemote) PasteClipboard(clipboard *Clipboard) error {
-	text, found := clipboard.text()
+func (r *rdpRemote) PasteClipboard(clipboard Clipboard) error {
+	text, found := clipboard.toRFB().Text()
 	if !found {
 		return E.New("RDP pastes only text, and the clipboard has none")
 	}
@@ -175,6 +158,8 @@ func (s *Session) SendMicrophoneAudio(data []byte) error {
 	client.SendMicrophoneAudio(data)
 	return nil
 }
+
+const audioFormatLinearPCM = 0x6c70636d
 
 type rdpSessionEvents struct {
 	session        *Session
@@ -207,7 +192,7 @@ func (e *rdpSessionEvents) ResizeFramebuffer(width, height int) (*bgra.Image, er
 }
 
 func (e *rdpSessionEvents) FramebufferUpdated(update rdp.Update) {
-	e.session.handler.OnFramebufferUpdate(&FramebufferUpdate{
+	e.session.handler.OnFramebufferUpdate(FramebufferUpdate{
 		X:               int32(update.Rectangle.Min.X),
 		Y:               int32(update.Rectangle.Min.Y),
 		Width:           int32(update.Rectangle.Dx()),
@@ -246,8 +231,8 @@ func (e *rdpSessionEvents) AudioFormatChanged(format rdp.AudioFormat) {
 	e.audioPending = nil
 	e.audioFrameSize = format.Channels * 2
 	e.audioFrames = format.SampleRate / 100
-	e.session.handler.OnAudioFormat(&AudioFormat{
-		FormatID:        0x6c70636d,
+	e.session.handler.OnAudioFormat(AudioFormat{
+		FormatID:        audioFormatLinearPCM,
 		SampleRate:      int32(format.SampleRate),
 		Channels:        int32(format.Channels),
 		FramesPerPacket: int32(e.audioFrames),
@@ -267,20 +252,20 @@ func (e *rdpSessionEvents) AudioPacketReceived(data []byte, timestamp uint64) {
 	e.audioPending = append(e.audioPending, data...)
 	size := e.audioFrames * e.audioFrameSize
 	for len(e.audioPending) >= size {
-		e.session.handler.OnAudioPacket(&AudioPacket{Data: e.audioPending[:size:size], Timestamp: e.audioTimestamp})
+		e.session.handler.OnAudioPacket(AudioPacket{Data: e.audioPending[:size:size], Timestamp: e.audioTimestamp})
 		e.audioPending = e.audioPending[size:]
 		e.audioTimestamp += int64(e.audioFrames)
 	}
 }
 
 func (e *rdpSessionEvents) MicrophoneOpened(format rdp.AudioFormat) {
-	e.session.handler.OnMicrophone(&AudioFormat{
-		FormatID:   0x6c70636d,
+	e.session.handler.OnMicrophoneOpened(AudioFormat{
+		FormatID:   audioFormatLinearPCM,
 		SampleRate: int32(format.SampleRate),
 		Channels:   int32(format.Channels),
 	})
 }
 
 func (e *rdpSessionEvents) MicrophoneClosed() {
-	e.session.handler.OnMicrophone(nil)
+	e.session.handler.OnMicrophoneClosed()
 }

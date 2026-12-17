@@ -4,29 +4,22 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
-import io.nekohasekai.screensharing.app.ContinuedTask
+import io.nekohasekai.screensharing.app.RuntimePermission
 import io.nekohasekai.screensharing.model.PreferenceStore
-import kotlinx.coroutines.launch
 
 object SessionActivityRegistry {
     internal const val CHANNEL_SESSIONS = "sessions"
@@ -51,18 +44,15 @@ object SessionActivityRegistry {
             @Suppress("DEPRECATION")
             WifiManager.WIFI_MODE_FULL_HIGH_PERF
         }
-        try {
-            App.instance.applicationContext.getSystemService(WifiManager::class.java)
-                ?.createWifiLock(mode, "OpenScreenSharing:session")
-                ?.apply { setReferenceCounted(false) }
-        } catch (error: Exception) {
-            Log.w(TAG, "create the low-latency Wi-Fi lock", error)
-            null
-        }
+        App.instance.getSystemService(WifiManager::class.java)
+            ?.createWifiLock(mode, "OpenScreenSharing:session")
+            ?.apply { setReferenceCounted(false) }
     }
 
     var keepsAlive by mutableStateOf(false)
         private set
+
+    val notificationsPermission = RuntimePermission(Manifest.permission.POST_NOTIFICATIONS, Build.VERSION_CODES.TIRAMISU) { refresh() }
 
     internal val sessionEntries: List<SessionEntry> get() = sessions
     internal val taskEntries: List<ContinuedTask> get() = tasks
@@ -92,21 +82,15 @@ object SessionActivityRegistry {
                 }
             },
         )
-        App.scope.launch {
-            snapshotFlow { RemoteAudioSession.recorders }.collect { service?.update() }
-        }
     }
 
     fun set(controller: SessionController, active: Boolean) {
-        val index = sessions.indexOfFirst { it.controller === controller }
         if (active) {
-            if (index < 0) sessions.add(SessionEntry(controller, nextID++, System.currentTimeMillis()))
-        } else {
-            if (index < 0) return
-            sessions.removeAt(index)
+            if (sessions.none { it.controller === controller }) sessions.add(SessionEntry(controller, nextID++, System.currentTimeMillis()))
+        } else if (!sessions.removeAll { it.controller === controller }) {
+            return
         }
         refresh()
-        postRefresh()
     }
 
     internal fun add(task: ContinuedTask) {
@@ -142,7 +126,7 @@ object SessionActivityRegistry {
         }
     }
 
-    internal fun refresh() {
+    private fun refresh() {
         updateWifiLock()
         val service = service
         if ((sessions.isEmpty() && tasks.isEmpty()) || startBlocked) {
@@ -169,15 +153,17 @@ object SessionActivityRegistry {
     private fun updateWifiLock() {
         val lock = wifiLock ?: return
         val connected = sessions.any { it.controller.phase == SessionPhase.Connected }
-        try {
-            if (connected && !lock.isHeld) {
-                lock.acquire()
-            } else if (!connected && lock.isHeld) {
-                lock.release()
-            }
-        } catch (error: Exception) {
-            Log.w(TAG, "update the low-latency Wi-Fi lock", error)
+        if (connected && !lock.isHeld) {
+            lock.acquire()
+        } else if (!connected && lock.isHeld) {
+            lock.release()
         }
+    }
+
+    suspend fun requestNotifications(requester: RuntimePermission.Requester) {
+        if (notificationsPermission.isGranted || PreferenceStore.value<Boolean>(ASKED_NOTIFICATIONS) == true) return
+        PreferenceStore.set(ASKED_NOTIFICATIONS, true)
+        requester.request()
     }
 
     internal fun serviceCreated(service: SessionService) {
@@ -200,21 +186,6 @@ object SessionActivityRegistry {
     internal fun foregroundFailed() {
         startBlocked = true
         keepsAlive = false
-    }
-}
-
-@Composable
-fun SessionNotificationsRequest() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        SessionActivityRegistry.refresh()
-    }
-    LaunchedEffect(launcher) {
-        val context = App.instance
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
-        if (PreferenceStore.value<Boolean>(ASKED_NOTIFICATIONS) == true) return@LaunchedEffect
-        PreferenceStore.set(ASKED_NOTIFICATIONS, true)
-        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 

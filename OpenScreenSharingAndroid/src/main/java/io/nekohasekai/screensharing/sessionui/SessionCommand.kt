@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AdsClick
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.HdrOn
@@ -27,11 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import io.nekohasekai.screensharing.R
+import io.nekohasekai.screensharing.app.InputDevices
 import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.model.FingerInputMode
 import io.nekohasekai.screensharing.model.RemoteProtocol
 import io.nekohasekai.screensharing.model.ShortcutAction
 import io.nekohasekai.screensharing.session.RemotePlatform
+import io.nekohasekai.screensharing.session.ScaleMode
 import io.nekohasekai.screensharing.session.SessionCapabilities
 import io.nekohasekai.screensharing.session.SessionController
 import io.nekohasekai.screensharing.session.SessionMode
@@ -183,7 +186,7 @@ enum class SessionCommand(
                 controller.showsDisplayPicker
             }
             Resolution -> {
-                controller.offersResolution
+                controller.wantsVirtualDisplay && offers(SessionCapabilities.VirtualDisplay)
             }
             Hdr -> {
                 controller.usesHighPerformance && controller.displaySupportsHDR && offers(SessionCapabilities.HighPerformance) &&
@@ -199,7 +202,7 @@ enum class SessionCommand(
                 SessionCapabilities.Touch in capabilities
             }
             PointerLock -> {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && offers(SessionCapabilities.Control) && io.nekohasekai.screensharing.sessionui.PointerLock.hasMouse
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && offers(SessionCapabilities.Control) && InputDevices.hasMouse
             }
             MissionControl, AppWindows, ShowDesktop, Launchpad -> {
                 !known || controller.canPerform(systemCommand!!)
@@ -277,46 +280,27 @@ enum class SessionCommandCategory {
 val SessionController.showsDisplayPicker: Boolean
     get() = displays.size > 1 && !usesHighPerformance
 
-val SessionController.offersResolution: Boolean
-    get() = wantsVirtualDisplay && (capabilities.isEmpty || SessionCapabilities.VirtualDisplay in capabilities)
-
-enum class SessionCommandStyle {
-    BarItem,
-    MenuItem,
-    ;
-
-    val isBar: Boolean get() = this != MenuItem
-}
-
 @Composable
-fun SessionCommandView(
+fun SessionCommandBarItem(
     command: SessionCommand,
     controller: SessionController,
-    style: SessionCommandStyle = SessionCommandStyle.MenuItem,
-    menu: SessionMenuState? = null,
 ) {
     val enabled = command.isEnabled(controller)
-    if (style.isBar) {
-        BarCommand(command, controller, enabled)
-    } else {
-        MenuCommand(command, controller, enabled, checkNotNull(menu))
-    }
-}
-
-@Composable
-private fun BarCommand(
-    command: SessionCommand,
-    controller: SessionController,
-    enabled: Boolean,
-) {
     val title = stringResource(command.title)
     val icon = command.systemImage
     when (command) {
         SessionCommand.ZoomMode -> {
-            BarToggle(title, icon, controller.isZoomModeOn, enabled) { controller.setZoomMode(it) }
+            BarToggle(title, icon, controller.isZoomModeOn, enabled) { controller.isZoomModeOn = it }
         }
         SessionCommand.Scale -> {
-            ScaleButton(controller, SessionCommandStyle.BarItem, enabled, null)
+            val fit = controller.scaleMode == ScaleMode.Fit
+            BarButton(
+                stringResource(if (fit) R.string.chrome_zoom_to_actual_size else R.string.chrome_zoom_to_fit),
+                if (fit) Icons.Outlined.OpenInFull else Icons.Outlined.CloseFullscreen,
+                enabled,
+            ) {
+                controller.setScale(if (fit) ScaleMode.ActualSize else ScaleMode.Fit)
+            }
         }
         SessionCommand.Displays, SessionCommand.Quality, SessionCommand.QuickInput, SessionCommand.Clipboard -> {
             val menu = rememberSessionMenuState(SessionMenuPage.Command(command))
@@ -367,7 +351,6 @@ private fun BarCommand(
                 enabled,
             ) {
                 controller.toggleKeyboard()
-                if (controller.isToolbarVisible) controller.toggleToolbar()
             }
         }
         SessionCommand.MissionControl, SessionCommand.AppWindows, SessionCommand.ShowDesktop, SessionCommand.Launchpad -> {
@@ -380,18 +363,27 @@ private fun BarCommand(
 }
 
 @Composable
-private fun MenuCommand(
+fun SessionCommandMenuItem(
     command: SessionCommand,
     controller: SessionController,
-    enabled: Boolean,
     menu: SessionMenuState,
 ) {
+    val enabled = command.isEnabled(controller)
     when (command) {
         SessionCommand.ZoomMode -> {
-            MenuToggle(command, enabled, menu, controller.isZoomModeOn) { controller.setZoomMode(it) }
+            MenuToggle(command, enabled, menu, controller.isZoomModeOn) { controller.isZoomModeOn = it }
         }
         SessionCommand.Scale -> {
-            ScaleButton(controller, SessionCommandStyle.MenuItem, enabled, menu)
+            val fit = controller.scaleMode == ScaleMode.Fit
+            SessionMenuItem(
+                stringResource(if (fit) R.string.chrome_zoom_to_actual_size else R.string.chrome_zoom_to_fit),
+                if (fit) Icons.Outlined.OpenInFull else Icons.Outlined.CloseFullscreen,
+                enabled,
+                command.shortcutAction,
+            ) {
+                menu.dismiss()
+                controller.setScale(if (fit) ScaleMode.ActualSize else ScaleMode.Fit)
+            }
         }
         SessionCommand.Displays -> {
             DisplayPicker(controller, inOwnMenu = false, enabled, menu)

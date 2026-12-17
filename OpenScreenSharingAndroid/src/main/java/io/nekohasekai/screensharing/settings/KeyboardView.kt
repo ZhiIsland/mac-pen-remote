@@ -53,11 +53,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.dropUnlessResumed
 import io.nekohasekai.screensharing.R
+import io.nekohasekai.screensharing.app.AlertHost
 import io.nekohasekai.screensharing.app.AlertState
+import io.nekohasekai.screensharing.app.BackButton
+import io.nekohasekai.screensharing.app.ChoiceDialog
 import io.nekohasekai.screensharing.app.FormButton
+import io.nekohasekai.screensharing.app.InputDevices
 import io.nekohasekai.screensharing.app.ListGroup
 import io.nekohasekai.screensharing.app.PageScaffold
 import io.nekohasekai.screensharing.app.SectionHeader
+import io.nekohasekai.screensharing.app.SwitchRow
+import io.nekohasekai.screensharing.app.contextMenuGestures
 import io.nekohasekai.screensharing.app.groupItemColors
 import io.nekohasekai.screensharing.model.KeyMapping
 import io.nekohasekai.screensharing.model.KeyShortcut
@@ -65,15 +71,17 @@ import io.nekohasekai.screensharing.model.KeyShortcuts
 import io.nekohasekai.screensharing.model.MappingTarget
 import io.nekohasekai.screensharing.model.ShortcutAction
 import io.nekohasekai.screensharing.model.ShortcutGroup
+import io.nekohasekai.screensharing.session.ModifierKey
 import java.util.UUID
 
 @Composable
 internal fun KeyboardView(
     navigationIcon: @Composable () -> Unit,
+    onOpenModifierKeys: () -> Unit,
     onOpenGroup: (ShortcutGroup) -> Unit,
     onEditMapping: (MappingTarget, UUID?) -> Unit,
 ) {
-    val isConnected = ConnectedKeyboard.isConnected
+    val isConnected = InputDevices.hasKeyboard
     PageScaffold(
         title = stringResource(R.string.settings_keyboard),
         navigationIcon = navigationIcon,
@@ -129,20 +137,34 @@ internal fun KeyboardView(
                 )
             }
         } else {
-            MappingList(onEdit = onEditMapping, onOpenGroup = onOpenGroup)
+            MappingList(onEdit = onEditMapping, onOpenModifierKeys = onOpenModifierKeys, onOpenGroup = onOpenGroup)
         }
     }
 }
 
 @Composable
-private fun MappingList(onEdit: (MappingTarget, UUID?) -> Unit, onOpenGroup: (ShortcutGroup) -> Unit) {
+private fun MappingList(onEdit: (MappingTarget, UUID?) -> Unit, onOpenModifierKeys: () -> Unit, onOpenGroup: (ShortcutGroup) -> Unit) {
     for (target in MappingTarget.entries) {
         SectionHeader(target.title)
         ListGroup {
+            if (target == MappingTarget.Pc) {
+                SwitchRow(
+                    stringResource(R.string.settings_automatic_mapping),
+                    KeyShortcuts.automaticMapping,
+                    onCheckedChange = { KeyShortcuts.automaticMapping = it },
+                )
+                if (!KeyShortcuts.automaticMapping) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.settings_modifier_keys)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                        colors = groupItemColors(),
+                        modifier = Modifier.clickable(onClick = onOpenModifierKeys),
+                    )
+                }
+            }
             for (mapping in KeyShortcuts.mappings(target)) {
                 key(target, mapping.id) {
                     EditableListItem(
-                        deleteLabel = stringResource(R.string.settings_delete_mapping),
                         onEdit = { onEdit(target, mapping.id) },
                         onDelete = { KeyShortcuts.removeMapping(mapping.id, target) },
                     ) {
@@ -183,8 +205,38 @@ private fun MappingList(onEdit: (MappingTarget, UUID?) -> Unit, onOpenGroup: (Sh
 }
 
 @Composable
-internal fun EditableListItem(deleteLabel: String, onEdit: () -> Unit, onDelete: () -> Unit, headlineContent: @Composable () -> Unit) {
+internal fun ModifierKeysView(navigationIcon: @Composable () -> Unit) {
+    var editing by remember { mutableStateOf<ModifierKey?>(null) }
+    PageScaffold(title = stringResource(R.string.settings_modifier_keys), navigationIcon = navigationIcon) {
+        ListGroup {
+            for (source in ModifierKey.entries) {
+                ListItem(
+                    headlineContent = { Text(stringResource(source.localTitle)) },
+                    supportingContent = { Text(stringResource(KeyShortcuts.mappedModifier(source).pcTitle)) },
+                    colors = groupItemColors(),
+                    modifier = Modifier.clickable { editing = source },
+                )
+            }
+        }
+    }
+    editing?.let { source ->
+        ChoiceDialog(
+            title = stringResource(source.localTitle),
+            choices = ModifierKey.pcOrder.map { it to stringResource(it.pcTitle) },
+            selected = KeyShortcuts.mappedModifier(source),
+            onSelect = {
+                KeyShortcuts.setModifier(source, it)
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+@Composable
+internal fun EditableListItem(onEdit: () -> Unit, onDelete: () -> Unit, headlineContent: @Composable () -> Unit) {
     var isShowingMenu by remember { mutableStateOf(false) }
+    val deleteLabel = stringResource(R.string.delete)
     Box {
         ListItem(
             headlineContent = headlineContent,
@@ -216,7 +268,7 @@ internal fun EditableListItem(deleteLabel: String, onEdit: () -> Unit, onDelete:
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.delete)) },
+                text = { Text(deleteLabel) },
                 leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
                 colors = MenuDefaults.itemColors(
                     textColor = MaterialTheme.colorScheme.error,
@@ -241,8 +293,8 @@ internal fun ShortcutGroupView(group: ShortcutGroup, navigationIcon: @Composable
         val other = KeyShortcuts.action(shortcut)
         if (other != null && other != action) {
             alert = AlertState(
-                title = resources.getString(R.string.settings_already_in_use, shortcut.localDisplayName),
-                message = resources.getString(R.string.settings_assigned_to, other.title),
+                title = resources.getString(R.string.settings_shortcut_in_use),
+                message = resources.getString(R.string.settings_assigned_to, shortcut.localDisplayName, other.title),
                 actions = listOf(
                     AlertState.Action(resources.getString(R.string.cancel), AlertState.Role.Cancel) {},
                     AlertState.Action(resources.getString(R.string.settings_replace), isDefault = true) {
@@ -258,9 +310,10 @@ internal fun ShortcutGroupView(group: ShortcutGroup, navigationIcon: @Composable
             val displayNames = conflicts.map { (target, mapping) -> mapping.displayName(target) }
             val names = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ListFormatter.getInstance().format(displayNames) else displayNames.joinToString(", ")
             alert = AlertState(
-                title = resources.getString(R.string.settings_already_in_use, shortcut.localDisplayName),
+                title = resources.getString(R.string.settings_shortcut_in_use),
                 message = resources.getString(
                     if (conflicts.size == 1) R.string.settings_mapped_to_mapping else R.string.settings_mapped_to_mappings,
+                    shortcut.localDisplayName,
                     names,
                 ),
                 actions = listOf(
@@ -307,7 +360,7 @@ internal fun ShortcutGroupView(group: ShortcutGroup, navigationIcon: @Composable
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (shortcut != null && !isRecording) {
                                     IconButton(onClick = { KeyShortcuts.set(null, action) }) {
-                                        Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.settings_clear_shortcut))
+                                        Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.clear))
                                     }
                                 }
                                 ShortcutButton(isRecording = isRecording, title = action.title, shortcut = shortcut?.localDisplayName) {
@@ -321,7 +374,7 @@ internal fun ShortcutGroupView(group: ShortcutGroup, navigationIcon: @Composable
             }
         }
     }
-    AlertStateDialog(alert) { alert = null }
+    AlertHost(alert) { alert = null }
 }
 
 @Composable
@@ -407,8 +460,8 @@ internal fun KeyMappingEditor(mapping: KeyMapping, target: MappingTarget, isNew:
         val otherMapping = KeyShortcuts.mapping(shortcut, target)
         when {
             other != null -> alert = AlertState(
-                title = resources.getString(R.string.settings_already_in_use, shortcut.localDisplayName),
-                message = resources.getString(R.string.settings_assigned_to, other.title),
+                title = resources.getString(R.string.settings_shortcut_in_use),
+                message = resources.getString(R.string.settings_assigned_to, shortcut.localDisplayName, other.title),
                 actions = listOf(
                     AlertState.Action(resources.getString(R.string.cancel), AlertState.Role.Cancel) {},
                     AlertState.Action(resources.getString(R.string.settings_replace), isDefault = true) {
@@ -418,8 +471,8 @@ internal fun KeyMappingEditor(mapping: KeyMapping, target: MappingTarget, isNew:
                 ),
             )
             otherMapping != null && otherMapping.id != id -> alert = AlertState(
-                title = resources.getString(R.string.settings_already_in_use, shortcut.localDisplayName),
-                message = resources.getString(R.string.settings_mapped_to_mapping, otherMapping.displayName(target)),
+                title = resources.getString(R.string.settings_shortcut_in_use),
+                message = resources.getString(R.string.settings_mapped_to_mapping, shortcut.localDisplayName, otherMapping.displayName(target)),
                 actions = listOf(
                     AlertState.Action(resources.getString(R.string.cancel), AlertState.Role.Cancel) {},
                     AlertState.Action(resources.getString(R.string.settings_replace), isDefault = true) {
@@ -506,5 +559,5 @@ internal fun KeyMappingEditor(mapping: KeyMapping, target: MappingTarget, isNew:
             }
         }
     }
-    AlertStateDialog(alert) { alert = null }
+    AlertHost(alert) { alert = null }
 }

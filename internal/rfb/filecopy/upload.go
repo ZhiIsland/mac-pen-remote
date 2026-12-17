@@ -16,6 +16,7 @@ import (
 
 type Source struct {
 	fsys fs.FS
+	root string
 	name string
 }
 
@@ -24,7 +25,13 @@ func PathSource(localPath string) Source {
 	if err != nil {
 		absolute = localPath
 	}
-	return Source{fsys: os.DirFS(filepath.Dir(absolute)), name: filepath.Base(absolute)}
+	parent := filepath.Dir(absolute)
+	if parent != absolute {
+		name := filepath.Base(absolute)
+		return Source{fsys: os.DirFS(parent), root: name, name: name}
+	}
+	volume := filepath.VolumeName(absolute)
+	return Source{fsys: os.DirFS(absolute), root: ".", name: strings.TrimSuffix(volume[strings.LastIndexAny(volume, `\/`)+1:], ":")}
 }
 
 type plannedItem struct {
@@ -34,7 +41,7 @@ type plannedItem struct {
 }
 
 type remoteResult struct {
-	status int16
+	status RemoteStatus
 	name   string
 }
 
@@ -49,7 +56,7 @@ type upload struct {
 }
 
 func (m *Manager) Upload(ctx context.Context, source Source, destination string, onProgress func(Progress)) (*Transfer, error) {
-	if destination == "" || !(strings.HasPrefix(destination, "/") || strings.HasPrefix(destination, "~")) {
+	if !strings.HasPrefix(destination, "/") && !strings.HasPrefix(destination, "~") {
 		return nil, E.New("filecopy: destination ", strconv.Quote(destination), " is not an absolute path")
 	}
 	job := &upload{source: source, destination: destination, remote: make(chan remoteResult, 1)}
@@ -57,7 +64,7 @@ func (m *Manager) Upload(ctx context.Context, source Source, destination string,
 	if err != nil {
 		return nil, err
 	}
-	transfer := newTransfer(m, ToMac, onProgress)
+	transfer := newTransfer(m, toMac, onProgress)
 	transfer.handler = job
 	transfer.progress.Total = int64(job.info.logical)
 	job.transfer = transfer
@@ -71,19 +78,21 @@ func (m *Manager) Upload(ctx context.Context, source Source, destination string,
 }
 
 func (u *upload) plan() error {
-	if !fs.ValidPath(u.source.name) || u.source.name == "." {
-		return E.New("filecopy: invalid source ", strconv.Quote(u.source.name))
+	root, rootName := u.source.root, u.source.name
+	if rootName == "" {
+		return E.New("filecopy: invalid source")
 	}
-	root := u.source.name
-	rootName := path.Base(root)
 	err := fs.WalkDir(u.source.fsys, root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		relative := strings.TrimPrefix(strings.TrimPrefix(name, root), "/")
 		displayPath := rootName
 		level := 0
-		if relative != "" {
+		if name != root {
+			relative := name
+			if root != "." {
+				relative = strings.TrimPrefix(name, root+"/")
+			}
 			displayPath = rootName + "/" + relative
 			level = strings.Count(relative, "/") + 1
 		}
@@ -98,7 +107,7 @@ func (u *upload) plan() error {
 				nodeFlags: nodeFlagDirectory,
 				level:     uint16(level),
 				mode:      posixMode(info.Mode(), itemTypeFolder),
-				name:      carbonName(path.Base(displayPath)),
+				name:      carbonName(remoteNames(path.Base(displayPath))),
 			}, info.ModTime())
 			u.info.folders++
 		case entry.Type()&fs.ModeSymlink != 0:
@@ -107,12 +116,13 @@ func (u *upload) plan() error {
 			if err != nil {
 				return err
 			}
+			target = remoteNames(filepath.ToSlash(target))
 			u.addItem(name, displayPath, wireItem{
 				itemType:   itemTypeLink,
 				level:      uint16(level),
 				mode:       posixMode(info.Mode(), itemTypeLink),
 				dataSize:   uint64(len(target)),
-				name:       path.Base(displayPath),
+				name:       remoteNames(path.Base(displayPath)),
 				linkTarget: target,
 			}, info.ModTime())
 			u.info.files++
@@ -123,7 +133,7 @@ func (u *upload) plan() error {
 				level:    uint16(level),
 				mode:     posixMode(info.Mode(), itemTypeFile),
 				dataSize: size,
-				name:     carbonName(path.Base(displayPath)),
+				name:     carbonName(remoteNames(path.Base(displayPath))),
 			}, info.ModTime())
 			u.info.files++
 			u.info.logical += size
@@ -258,13 +268,11 @@ func (u *upload) sendContents(item *plannedItem) error {
 }
 
 func (u *upload) checkpoint() error {
-	err := u.transfer.waitWhilePaused()
-	if err != nil {
-		return err
-	}
 	select {
+	case <-u.transfer.stop:
+		return u.transfer.stopError
 	case remote := <-u.remote:
-		_, err = remote.result()
+		_, err := remote.result()
 		if err == nil {
 			err = E.New("filecopy: the Mac finished before the upload did")
 		}
@@ -275,8 +283,9 @@ func (u *upload) checkpoint() error {
 }
 
 func (u *upload) fail(err error) error {
-	u.transfer.manager.conn.SendMessage(endMessage(u.transfer.session, 1))
-	return err
+	return E.Append(err, u.transfer.manager.conn.SendMessage(endMessage(u.transfer.session, 1)), func(err error) error {
+		return E.Cause(err, "send end")
+	})
 }
 
 func (r remoteResult) result() (Result, error) {

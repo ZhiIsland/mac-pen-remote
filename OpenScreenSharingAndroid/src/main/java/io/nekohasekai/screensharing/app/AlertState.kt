@@ -1,5 +1,7 @@
 package io.nekohasekai.screensharing.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
 
@@ -25,6 +27,11 @@ data class AlertState(
     companion object {
         fun failure(failure: String, error: Throwable?): AlertState = failure(failure, error?.localizedMessage.orEmpty())
 
+        fun failure(failure: String, item: String, error: Throwable?): AlertState {
+            if (error == null) return AlertState(failure, item)
+            return failure(failure, App.instance.getString(R.string.item_error, item, error.localizedMessage.orEmpty()))
+        }
+
         fun failure(
             failure: String,
             errorMessage: String,
@@ -37,7 +44,7 @@ data class AlertState(
                 actions.add(
                     0,
                     Action(App.instance.getString(R.string.copy)) {
-                        AppClipboard.write("$failure\n$message")
+                        App.instance.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, "$failure\n$message"))
                         onClose()
                     },
                 )

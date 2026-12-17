@@ -30,8 +30,7 @@ type gfxCacheEntry struct {
 	image  *bgra.Image
 	format byte
 	// rdpserverbase.dll of Windows 11 26200 derives the key from the pixels, size and format of the
-	// bitmap and the codec settings of the session, with no per-session secret, so it stays valid
-	// across sessions to the same server.
+	// bitmap and the codec settings of the session, with no per-session secret.
 	key  uint64
 	used uint64
 }
@@ -42,12 +41,12 @@ type gfxCacheImport struct {
 	entries []*gfxCacheEntry
 }
 
-func readGFXCache(path string) (cache *gfxCacheImport, err error) {
+func readGFXCache(path string) (_ *gfxCacheImport, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	cache = &gfxCacheImport{file: file}
+	cache := &gfxCacheImport{file: file}
 	defer func() {
 		if err != nil {
 			cache.close()

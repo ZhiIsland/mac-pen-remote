@@ -1,9 +1,5 @@
 package io.nekohasekai.screensharing.settings
 
-import android.hardware.input.InputManager
-import android.os.Handler
-import android.os.Looper
-import android.view.InputDevice
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
@@ -15,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -44,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -60,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.nekohasekai.screensharing.App
 import io.nekohasekai.screensharing.R
+import io.nekohasekai.screensharing.app.BackButton
+import io.nekohasekai.screensharing.app.InputDevices
 import io.nekohasekai.screensharing.app.ListGroup
 import io.nekohasekai.screensharing.app.PageScaffold
 import io.nekohasekai.screensharing.app.SectionHeader
@@ -108,23 +108,20 @@ data class InputStep(val target: MappingTarget?, val combo: KeyCombo, val text: 
     }
 
     companion object {
-        fun modifiers(target: MappingTarget): List<Modifier> {
-            val context = App.instance
-            return if (target == MappingTarget.Pc) {
-                listOf(
-                    Modifier(EventModifiers.Control, "Ctrl", "Ctrl", context.getString(R.string.model_ctrl_key)),
-                    Modifier(EventModifiers.Option, "Alt", "Alt", context.getString(R.string.model_alt_key)),
-                    Modifier(EventModifiers.Shift, "Shift", "Shift", context.getString(R.string.model_shift_key)),
-                    Modifier(EventModifiers.Command, "Win", "Windows", context.getString(R.string.model_windows_key)),
-                )
-            } else {
-                listOf(
-                    Modifier(EventModifiers.Control, "⌃", "Control", context.getString(R.string.model_control_key)),
-                    Modifier(EventModifiers.Option, "⌥", "Option", context.getString(R.string.model_option_key)),
-                    Modifier(EventModifiers.Shift, "⇧", "Shift", context.getString(R.string.model_shift_key)),
-                    Modifier(EventModifiers.Command, "⌘", "Command", context.getString(R.string.model_command_key)),
-                )
-            }
+        fun modifiers(target: MappingTarget): List<Modifier> = if (target == MappingTarget.Pc) {
+            listOf(
+                Modifier(EventModifiers.Control, "Ctrl", "Ctrl", App.instance.getString(R.string.model_ctrl_key)),
+                Modifier(EventModifiers.Option, "Alt", "Alt", App.instance.getString(R.string.model_alt_key)),
+                Modifier(EventModifiers.Shift, "Shift", "Shift", App.instance.getString(R.string.model_shift_key)),
+                Modifier(EventModifiers.Command, "Win", "Windows", App.instance.getString(R.string.model_windows_key)),
+            )
+        } else {
+            listOf(
+                Modifier(EventModifiers.Control, "⌃", "Control", App.instance.getString(R.string.model_control_key)),
+                Modifier(EventModifiers.Option, "⌥", "Option", App.instance.getString(R.string.model_option_key)),
+                Modifier(EventModifiers.Shift, "⇧", "Shift", App.instance.getString(R.string.model_shift_key)),
+                Modifier(EventModifiers.Command, "⌘", "Command", App.instance.getString(R.string.model_command_key)),
+            )
         }
     }
 }
@@ -132,11 +129,7 @@ data class InputStep(val target: MappingTarget?, val combo: KeyCombo, val text: 
 data class KeyKind(val target: MappingTarget, val title: String)
 
 class KeyGroupChoice(val title: String, val keys: List<Key>) {
-    class Key(val name: String, val symbol: String?, val label: String, val isCommand: Boolean) {
-        val id: String get() = name
-    }
-
-    val id: String get() = title
+    class Key(val name: String, val symbol: String?, val label: String, val isCommand: Boolean)
 
     val hasSymbols: Boolean get() = keys.any { it.symbol != null }
 
@@ -165,34 +158,6 @@ class KeyGroupChoice(val title: String, val keys: List<Key>) {
     }
 }
 
-object ConnectedKeyboard {
-    private val inputManager = App.instance.getSystemService(InputManager::class.java)
-
-    var isConnected by mutableStateOf(false)
-        private set
-
-    init {
-        inputManager.registerInputDeviceListener(
-            object : InputManager.InputDeviceListener {
-                override fun onInputDeviceAdded(deviceId: Int) = update()
-
-                override fun onInputDeviceRemoved(deviceId: Int) = update()
-
-                override fun onInputDeviceChanged(deviceId: Int) = update()
-            },
-            Handler(Looper.getMainLooper()),
-        )
-        update()
-    }
-
-    private fun update() {
-        isConnected = inputManager.inputDeviceIds.any { id ->
-            val device = inputManager.getInputDevice(id) ?: return@any false
-            !device.isVirtual && device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
-        }
-    }
-}
-
 @Composable
 fun InputStepsEditor(
     steps: List<InputStep>,
@@ -203,8 +168,8 @@ fun InputStepsEditor(
 ) {
     var focusedText by remember { mutableStateOf<UUID?>(null) }
     val haptic = LocalHapticFeedback.current
-    val moveUp = stringResource(R.string.settings_move_up)
-    val moveDown = stringResource(R.string.settings_move_down)
+    val moveUp = stringResource(R.string.move_up)
+    val moveDown = stringResource(R.string.move_down)
     val defaultKind = stringResource(R.string.settings_key)
 
     fun move(id: UUID, offset: Int): Boolean {
@@ -228,8 +193,9 @@ fun InputStepsEditor(
             ReorderableItem {
                 val elevation by animateDpAsState(if (isDragging) 6.dp else 0.dp, label = "InputStepElevation")
                 Surface(
+                    shape = MaterialTheme.shapes.medium,
                     shadowElevation = elevation,
-                    color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+                    color = if (isDragging || elevation > 0.dp) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
                 ) {
                     Row(
                         Modifier
@@ -303,11 +269,16 @@ fun InputStepsEditor(
     }
     Box {
         var isAdding by remember { mutableStateOf(false) }
+        val addShape = MaterialTheme.shapes.medium.let {
+            if (steps.isEmpty()) it else it.copy(topStart = ZeroCornerSize, topEnd = ZeroCornerSize)
+        }
         ListItem(
             headlineContent = { Text(stringResource(R.string.add), color = MaterialTheme.colorScheme.primary) },
             leadingContent = { Icon(Icons.Filled.Add, contentDescription = null) },
             colors = groupItemColors(),
-            modifier = Modifier.clickable { isAdding = true },
+            modifier = Modifier
+                .clip(addShape)
+                .clickable { isAdding = true },
         )
         DropdownMenu(expanded = isAdding, onDismissRequest = { isAdding = false }) {
             for (kind in keyKinds) {
@@ -433,7 +404,7 @@ private fun KeyStepView(
     onBack: () -> Unit,
 ) {
     PageScaffold(title, navigationIcon = { BackButton(onBack) }) {
-        if (ConnectedKeyboard.isConnected) {
+        if (InputDevices.hasKeyboard) {
             val keyTitle = stringResource(R.string.settings_key)
             ListGroup {
                 ListItem(
