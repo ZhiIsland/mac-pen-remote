@@ -233,13 +233,6 @@ fun SessionScreen(
         if (placement != null) {
             FloatingToolbar(controller, plan, placement, floatingInsets, obstructions, closesToolbar, controller::close)
         }
-        if (controller.isControlling && !controller.isKeyboardVisible && !controller.editingDraft &&
-            !controller.isToolbarVisible && !controller.isCustomizingToolbar && !controller.isEditingQuickInputs &&
-            !controller.isShowingResolution && controller.alert == null && controller.credentialPrompt == null &&
-            !AppSettings.showsMousePanel && !controller.isDragLocked && AppSettings.floatingKeyboard
-        ) {
-            KeyboardLauncher(controller, showHelper)
-        }
         if (controller.editingDraft && controller.isControlling) DraftEditor(controller)
         if (controller.isKeyboardVisible) {
             val view = screenView

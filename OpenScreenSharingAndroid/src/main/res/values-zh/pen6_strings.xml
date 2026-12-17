@@ -1,6 +1,4 @@
 <resources>
-    <string name="floating_keyboard">悬浮键盘按钮</string>
-    <string name="keyboard_tip">轻点打开键盘，长按编辑文本，拖动调整位置。</string>
     <string name="auto_stash">闲置时将工具栏按钮收至屏幕边缘</string>
     <string name="radial_menu">S Pen 环形快捷菜单</string>
     <string name="precision_pen">精准模式</string>
@@ -17,7 +15,6 @@
     <string name="pen_loupe_delay">悬停延迟</string>
     <string name="pen_pressure_gain">压感灵敏度</string>
     <string name="draft_enter">加回车</string>
-    <string name="helper_button">在键盘旁显示 Mac 助手</string>
     <string name="swipe_displays">三指左右滑动切换显示器</string>
     <string name="pressure_start">校准压感</string>
     <string name="pressure_reset">重置压感</string>

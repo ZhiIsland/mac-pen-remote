@@ -50,8 +50,6 @@ internal fun PointerControlSettings(onEditMenu: () -> Unit) {
             colors = groupItemColors(),
             modifier = Modifier.clickable { pickingSpeed = true },
         )
-        SwitchRow(stringResource(R.string.floating_keyboard), AppSettings.floatingKeyboard, { AppSettings.floatingKeyboard = it })
-        SwitchRow(stringResource(R.string.helper_button), AppSettings.helperButton, { AppSettings.helperButton = it })
         SwitchRow(stringResource(R.string.swipe_displays), AppSettings.swipeDisplays, { AppSettings.swipeDisplays = it })
         SwitchRow(stringResource(R.string.auto_stash), AppSettings.stashToolbar, { AppSettings.stashToolbar = it })
         SwitchRow(stringResource(R.string.radial_menu), AppSettings.radialMenu, { AppSettings.radialMenu = it })
@@ -62,7 +60,6 @@ internal fun PointerControlSettings(onEditMenu: () -> Unit) {
         SwitchRow(stringResource(R.string.control_mouse_panel), AppSettings.showsMousePanel, { AppSettings.showsMousePanel = it }, icon = Icons.Outlined.Mouse)
         SettingsLink(Icons.Outlined.Tune, stringResource(R.string.control_edit_pen_menu), onEditMenu)
     }
-    SectionFooter(stringResource(R.string.keyboard_tip))
     SectionFooter(stringResource(R.string.control_input_help))
     if (pickingMode) {
         ChoiceDialog(

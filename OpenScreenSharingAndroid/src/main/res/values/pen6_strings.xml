@@ -1,6 +1,4 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
-    <string name="floating_keyboard">Floating keyboard button</string>
-    <string name="keyboard_tip">Tap to type, hold to draft text, or drag to move.</string>
     <string name="auto_stash">Hide toolbar handle at the edge when idle</string>
     <string name="radial_menu">Radial pen menu</string>
     <string name="precision_pen">Precision</string>
@@ -17,7 +15,6 @@
     <string name="pen_loupe_delay">Hover delay</string>
     <string name="pen_pressure_gain">Pressure sensitivity</string>
     <string name="draft_enter">+ Enter</string>
-    <string name="helper_button">Mac Helper beside keyboard</string>
     <string name="swipe_displays">Swipe with three fingers to switch displays</string>
     <string name="pressure_start">Calibrate pressure</string>
     <string name="pressure_reset">Reset pressure</string>
