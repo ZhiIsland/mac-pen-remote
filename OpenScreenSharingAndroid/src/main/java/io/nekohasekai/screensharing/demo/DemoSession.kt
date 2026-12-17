@@ -110,7 +110,9 @@ class DemoRemoteSession(
         } else {
             Bitmap.createScaledBitmap(bitmap, width, height, true)
         }
+        val pixels = IntArray(width * height)
         val framebuffer = try {
+            scaled.getPixels(pixels, 0, width, 0, 0, width, height)
             sink.sessionNeedsFramebuffer(width, height) ?: return
         } catch (error: Exception) {
             sink.sessionPhaseChanged(SessionPhase.Failed(SessionFailure(SessionFailure.Kind.DrawingFailed, error.message.orEmpty())))
@@ -118,8 +120,6 @@ class DemoRemoteSession(
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
-        val pixels = IntArray(width * height)
-        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
         val intBuf = framebuffer.buffer.duplicate().apply {
             clear()
             order(ByteOrder.LITTLE_ENDIAN)

@@ -18,7 +18,7 @@
     <string name="pen_helpers">Precision and touch protection</string>
     <string name="pen_hover_loupe">Hover magnifier</string>
     <string name="pen_palm_rejection">Ignore finger touches while using the pen</string>
-    <string name="pen_helpers_help">Hover briefly without the side button to show a 2.5× local magnifier. It follows slow movement. Palm protection cancels existing finger gestures and ignores new fingers while the pen is near, plus a short release delay. Turn it off to use fingers alongside the pen.</string>
+    <string name="pen_helpers_help">Hover briefly without the side button to show the adjustable local magnifier. It follows slow movement. Palm protection cancels existing finger gestures and ignores new fingers while the pen is near, plus a short release delay. Turn it off to use fingers alongside the pen.</string>
     <string name="pen_shortcuts">Hover side-button shortcuts</string>
     <string name="pen_long_press">Hold still for a shortcut</string>
     <string name="pen_double_click">Double-click shortcut</string>

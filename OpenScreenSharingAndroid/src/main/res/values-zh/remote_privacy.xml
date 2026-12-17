@@ -1,0 +1,25 @@
+<resources>
+    <string name="privacy_title">隐私与远程访问</string>
+    <string name="privacy_auth">解锁 Mac Pen Remote</string>
+    <string name="privacy_lock">返回应用时需要指纹或锁屏验证</string>
+    <string name="privacy_device_lock_needed">请先设置设备锁屏密码。</string>
+    <string name="privacy_screen">禁止截屏并隐藏最近任务预览</string>
+    <string name="privacy_thumbnails">保存远程桌面缩略图</string>
+    <string name="privacy_clear">清除已保存的缩略图</string>
+    <string name="privacy_clear_confirm">清除所有已保存连接的缩略图？</string>
+    <string name="privacy_save_failed">无法保存隐私设置。</string>
+    <string name="privacy_clipboard">剪贴板传输方向</string>
+    <string name="privacy_both">双向</string>
+    <string name="privacy_send">仅手机到电脑</string>
+    <string name="privacy_receive">仅电脑到手机</string>
+    <string name="privacy_manual">仅手动传输</string>
+    <string name="privacy_sensitive">允许传输标记为敏感的剪贴板内容</string>
+    <string name="privacy_pip">返回桌面时进入画中画</string>
+    <string name="privacy_hint">应用锁或防截屏开启后会禁止截屏和画中画。剪贴板方向与敏感内容限制也适用于手动传输，自动同步还需在连接中开启剪贴板共享。</string>
+    <string name="privacy_wake">局域网唤醒 Mac</string>
+    <string name="privacy_mac">网卡 MAC 地址</string>
+    <string name="privacy_wake_help">请连接同一局域网，在 Mac 开启“唤醒以供网络访问”。部分机型需要接通电源、以太网或睡眠代理。</string>
+    <string name="privacy_wake_sent">唤醒包已发送，请确认电脑上线后再连接。</string>
+    <string name="privacy_wake_failed">请检查局域网权限、Wi-Fi 或以太网连接及 VPN 设置。</string>
+    <string name="privacy_send_packet">发送唤醒包</string>
+</resources>

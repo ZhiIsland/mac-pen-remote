@@ -54,4 +54,26 @@ class FirstPictureWatchdogTest {
         runCurrent()
         assertEquals(1, calls)
     }
+
+    @Test fun keyframeRequestPrecedesFallbackAndStopsWhenPictureArrives() = runTest {
+        var requests = 0
+        var timeouts = 0
+        var pending = true
+        FirstPictureWatchdog(this).start({ false }, { pending }, { requests++ }) { timeouts++ }
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(1, requests)
+        pending = false
+        advanceTimeBy(20_000)
+        assertEquals(0, timeouts)
+    }
+
+    @Test fun backgroundDoesNotRequestKeyframes() = runTest {
+        var requests = 0
+        val watchdog = FirstPictureWatchdog(this)
+        watchdog.start({ true }, { true }, { requests++ }) {}
+        advanceTimeBy(10_000)
+        watchdog.cancel()
+        assertEquals(0, requests)
+    }
 }

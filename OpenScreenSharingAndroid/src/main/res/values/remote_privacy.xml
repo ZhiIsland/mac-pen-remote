@@ -1,0 +1,25 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="privacy_title">Privacy and remote access</string>
+    <string name="privacy_auth">Unlock Mac Pen Remote</string>
+    <string name="privacy_lock">Require biometrics or screen lock on return</string>
+    <string name="privacy_device_lock_needed">Set a device PIN or password first.</string>
+    <string name="privacy_screen">Block screenshots and hide recent previews</string>
+    <string name="privacy_thumbnails">Save remote desktop thumbnails</string>
+    <string name="privacy_clear">Clear saved thumbnails</string>
+    <string name="privacy_clear_confirm">Remove thumbnails from all saved connections?</string>
+    <string name="privacy_save_failed">Could not save privacy settings.</string>
+    <string name="privacy_clipboard">Clipboard direction</string>
+    <string name="privacy_both">Both directions</string>
+    <string name="privacy_send">Phone to computer only</string>
+    <string name="privacy_receive">Computer to phone only</string>
+    <string name="privacy_manual">Manual transfers only</string>
+    <string name="privacy_sensitive">Allow clipboard items marked as sensitive</string>
+    <string name="privacy_pip">Picture in picture when returning Home</string>
+    <string name="privacy_hint">App lock and screen protection prevent screen capture and disable picture in picture. Clipboard limits also apply to manual transfers. Automatic sync requires clipboard sharing in the connection.</string>
+    <string name="privacy_wake">Wake a Mac on this LAN</string>
+    <string name="privacy_mac">Network adapter MAC address</string>
+    <string name="privacy_wake_help">Use the same LAN. Enable Wake for network access on the Mac. A sleeping Mac may require power, Ethernet or a sleep proxy.</string>
+    <string name="privacy_wake_sent">Wake packet sent. Check availability before connecting.</string>
+    <string name="privacy_wake_failed">Check local network access, Wi-Fi or Ethernet and VPN settings.</string>
+    <string name="privacy_send_packet">Send wake packet</string>
+</resources>

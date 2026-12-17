@@ -230,7 +230,7 @@ class RemoteScreenView(context: Context, val controller: SessionController) :
         ) {
             val available = (windowTracker.screenArea ?: bounds).intersect(bounds)
             val area = available.copy(bottom = min(available.bottom, surface.keyboardTop ?: available.bottom))
-            val spot = StylusLoupeGeometry.spot(area, surface.imageRect, penPoint, density)
+            val spot = StylusLoupeGeometry.spot(area, surface.imageRect, penPoint, density, AppSettings.loupeScale)
             if (spot != null) {
                 penLoupeSpot = spot
                 setLoupeFrame(spot.frame)

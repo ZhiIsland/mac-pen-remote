@@ -17,7 +17,7 @@
     <string name="pen_helpers">精细操作与防误触</string>
     <string name="pen_hover_loupe">悬停放大镜</string>
     <string name="pen_palm_rejection">用笔时忽略手指触摸</string>
-    <string name="pen_helpers_help">不按侧键悬停片刻，显示 2.5 倍局部放大镜，可跟随缓慢移动。防掌触会在笔靠近时取消已有手指手势、忽略新手指输入，并保留短暂抬笔保护；需要笔与手指配合时可关闭。</string>
+    <string name="pen_helpers_help">不按侧键悬停片刻，显示可调倍率的局部放大镜，可跟随缓慢移动。防掌触会在笔靠近时取消已有手指手势、忽略新手指输入，并保留短暂抬笔保护；需要笔与手指配合时可关闭。</string>
     <string name="pen_shortcuts">悬停侧键快捷操作</string>
     <string name="pen_long_press">原地长按侧键</string>
     <string name="pen_double_click">双击侧键</string>

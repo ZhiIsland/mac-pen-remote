@@ -3,6 +3,9 @@ package io.nekohasekai.screensharing.sessionui
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.PopupMenu
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import io.nekohasekai.screensharing.R
 import io.nekohasekai.screensharing.model.AppSettings
@@ -19,10 +22,13 @@ internal class PenQuickMenu(private val view: RemoteScreenView, private val cont
     }
     private var popup: PopupMenu? = null
 
-    fun show(location: Offset) {
+    var ring by mutableStateOf<PenRing?>(null)
+        private set
+
+    fun show(location: Offset, radial: Boolean = AppSettings.radialMenu) {
         dismiss()
         val run = controller.presentationRun
-        val remotePoint = view.surface.imagePoint(location)
+        val remotePoint = if (controller.precisionPen) controller.pointerPosition else view.surface.imagePoint(location)
         anchor.x = location.x.coerceIn(0f, (view.width - 1).coerceAtLeast(0).toFloat())
         anchor.y = location.y.coerceIn(0f, (view.height - 1).coerceAtLeast(0).toFloat())
         val menu = PopupMenu(view.context, anchor)
@@ -64,6 +70,7 @@ internal class PenQuickMenu(private val view: RemoteScreenView, private val cont
                             controller.movePointer(remotePoint)
                             controller.setDragLocked(!wasDragging)
                         }
+                        PenMenuAction.Precision -> controller.togglePrecision()
                         PenMenuAction.Keyboard -> controller.toggleKeyboard()
                         PenMenuAction.Toolbar -> controller.toggleToolbar()
                         PenMenuAction.MousePanel -> controller.setMousePanelVisible(!AppSettings.showsMousePanel)
@@ -81,11 +88,25 @@ internal class PenQuickMenu(private val view: RemoteScreenView, private val cont
             if (popup === menu) popup = null
             view.takeKeyFocus()
         }
+        if (radial) {
+            val items = actions.indices.filter { actions[it] != PenMenuAction.QuickInputs && menu.menu.getItem(it).isEnabled }.take(6)
+            if (items.isNotEmpty()) {
+                ring = PenRing(location, items.map { menu.menu.getItem(it).title.toString() }) { index ->
+                    ring = null
+                    if (controller.isControlling && controller.presentationRun == run && view.isAttachedToWindow) {
+                        if (index == null) show(location, radial = false)
+                        else menu.menu.performIdentifierAction(items[index], 0)
+                    }
+                }
+                return
+            }
+        }
         popup = menu
         menu.show()
     }
 
     fun dismiss() {
+        ring = null
         popup?.dismiss()
         popup = null
     }

@@ -113,6 +113,7 @@ object ComputerStore {
 
     fun delete(id: UUID) {
         dao.delete(id)
+        PreferenceStore.remove("wakeMAC.$id")
     }
 
     fun record(connection: ConnectionRecord): UUID {
@@ -159,7 +160,7 @@ object ComputerStore {
     }
 
     fun setThumbnail(thumbnail: ByteArray, id: UUID) {
-        update(id) { it.copy(thumbnail = thumbnail) }
+        update(id) { if (io.nekohasekai.screensharing.privacy.PrivacyOptions.thumbnails) it.copy(thumbnail = thumbnail) else it }
     }
 
     private fun update(id: UUID, modify: (Computer) -> Computer) {

@@ -30,6 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -70,6 +73,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun KeyboardAccessoryBar(
     controller: SessionController,
+    showHelper: () -> Unit,
+    onPenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val software = !controller.usesHardwareKeyboard
@@ -82,6 +87,28 @@ fun KeyboardAccessoryBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            KeyGroup {
+                IconKey(stringResource(R.string.chrome_hide_keyboard), Icons.Outlined.KeyboardHide) { controller.screen?.setKeyboardVisible(false) }
+                val draft = stringResource(R.string.draft_button)
+                TextKey(draft, draft) { controller.editDraft() }
+                var developer by remember { mutableStateOf(false) }
+                val label = stringResource(R.string.dev_keys)
+                TextKey(label, if (developer) "×" else "⌘ / ⌃") { developer = !developer }
+                TextKey(stringResource(R.string.pen_action_quick_menu), "⋯", onPenMenu)
+                TextKey("Mac Helper", "Mac", showHelper)
+                if (developer) {
+                    val command = if (controller.info.platform == RemotePlatform.Pc) ModifierKey.Control else ModifierKey.Command
+                    for ((letter, code) in listOf('c' to 8, 'v' to 9, 's' to 1, 'f' to 3, 'z' to 6, 'a' to 0, 'x' to 7)) {
+                        val title = (if (command == ModifierKey.Command) "⌘" else "Ctrl+") + letter.uppercaseChar()
+                        TextKey(title, title) { controller.developerKey(MacKey(code, letter.code), command) }
+                    }
+                    for ((letter, code) in listOf('c' to 8, 'd' to 2, 'z' to 6)) {
+                        val title = "⌃" + letter.uppercaseChar()
+                        TextKey(title, title) { controller.developerKey(MacKey(code, letter.code), ModifierKey.Control) }
+                    }
+                    TextKey("Return", "↵") { controller.typeKey(MacKey.returnKey) }
+                }
+            }
             KeyGroup {
                 TextKey(stringResource(R.string.model_escape), "esc") { controller.typeKey(MacKey.escape) }
                 if (software) {
@@ -111,9 +138,7 @@ fun KeyboardAccessoryBar(
                     SessionMenu(controller, quickInput, AccessoryMenuProperties)
                 }
             }
-            KeyGroup {
-                IconKey(stringResource(R.string.chrome_hide_keyboard), Icons.Outlined.KeyboardHide) { controller.screen?.setKeyboardVisible(false) }
-            }
+
         }
     }
 }

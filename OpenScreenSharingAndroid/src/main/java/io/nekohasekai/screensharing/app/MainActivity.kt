@@ -10,7 +10,6 @@ import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.View
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
@@ -33,10 +32,12 @@ import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.model.ComputerStore
 import io.nekohasekai.screensharing.model.KeyShortcuts
 import io.nekohasekai.screensharing.model.ShortcutAction
+import io.nekohasekai.screensharing.privacy.PrivacyActivity
 import io.nekohasekai.screensharing.session.SessionRoute
 import io.nekohasekai.screensharing.sessionui.SessionActivity
 
-class MainActivity : ComponentActivity() {
+class MainActivity : PrivacyActivity() {
+    private var deferredIntent: Intent? = null
     private var pendingLink by mutableStateOf<String?>(null)
     private var handledKeyCode: Int? = null
 
@@ -51,6 +52,10 @@ class MainActivity : ComponentActivity() {
         demo?.startIfNeeded(this)
         setContent {
             AppTheme {
+                if (!hasAccess) {
+                    LockedScreen()
+                    return@AppTheme
+                }
                 val demoLocale = demo?.locale
                 if (demoLocale != null) {
                     val base = this@MainActivity
@@ -89,7 +94,17 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
+    override fun onUnlocked() {
+        val request = deferredIntent
+        deferredIntent = null
+        if (request != null) receive(request)
+    }
+
     private fun receive(intent: Intent) {
+        if (!hasAccess) {
+            deferredIntent = intent
+            return
+        }
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
             Intent.ACTION_VIEW -> pendingLink = intent.dataString
@@ -103,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!hasAccess) return super.dispatchKeyEvent(event)
         if (event.keyCode == handledKeyCode) {
             if (event.action == KeyEvent.ACTION_UP) handledKeyCode = null
             return true

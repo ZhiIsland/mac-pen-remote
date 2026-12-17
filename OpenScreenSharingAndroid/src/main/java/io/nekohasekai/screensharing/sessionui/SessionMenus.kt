@@ -61,6 +61,7 @@ import io.nekohasekai.screensharing.model.KeyShortcut
 import io.nekohasekai.screensharing.model.QuickInputs
 import io.nekohasekai.screensharing.model.SessionQuality
 import io.nekohasekai.screensharing.model.ShortcutAction
+import io.nekohasekai.screensharing.privacy.PrivacyOptions
 import io.nekohasekai.screensharing.session.DisplaySelection
 import io.nekohasekai.screensharing.session.SessionCapabilities
 import io.nekohasekai.screensharing.session.SessionController
@@ -375,8 +376,8 @@ fun ClipboardMenuItems(
     enabled: Boolean,
     menu: SessionMenuState,
 ) {
-    val sharing = controller.clipboardSharing
-    SessionMenuItem(stringResource(R.string.model_sync_clipboard), Icons.Outlined.SwapVert, enabled, ShortcutAction.SyncClipboard, checked = sharing) {
+    val sharing = controller.clipboardSharing && PrivacyOptions.syncAllowed
+    SessionMenuItem(stringResource(R.string.model_sync_clipboard), Icons.Outlined.SwapVert, enabled && PrivacyOptions.syncAllowed, ShortcutAction.SyncClipboard, checked = sharing) {
         menu.dismiss()
         controller.setClipboardSharing(!sharing)
     }
@@ -384,13 +385,13 @@ fun ClipboardMenuItems(
     SessionMenuItem(
         stringResource(R.string.model_receive_clipboard),
         Icons.Outlined.Download,
-        enabled && !sharing && SessionCapabilities.ClipboardRequest in controller.capabilities,
+        enabled && !sharing && PrivacyOptions.receivesClipboard && SessionCapabilities.ClipboardRequest in controller.capabilities,
         ShortcutAction.ReceiveClipboard,
     ) {
         menu.dismiss()
         controller.getClipboardFromRemote()
     }
-    SessionMenuItem(stringResource(R.string.model_send_clipboard), Icons.Outlined.Upload, enabled && !sharing, ShortcutAction.SendClipboard) {
+    SessionMenuItem(stringResource(R.string.model_send_clipboard), Icons.Outlined.Upload, enabled && !sharing && PrivacyOptions.sendsClipboard, ShortcutAction.SendClipboard) {
         menu.dismiss()
         controller.sendClipboardToRemote()
     }

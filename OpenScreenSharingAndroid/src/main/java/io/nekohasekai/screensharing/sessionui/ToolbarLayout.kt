@@ -99,7 +99,7 @@ class ToolbarLayout private constructor(
 
     companion object {
         private val defaultCommands =
-            listOf(SessionCommand.Displays, SessionCommand.Audio, SessionCommand.PointerLock, SessionCommand.MousePanel, SessionCommand.Keyboard, SessionCommand.Clipboard)
+            listOf(SessionCommand.Keyboard, SessionCommand.Displays, SessionCommand.Audio, SessionCommand.PointerLock, SessionCommand.MousePanel, SessionCommand.Clipboard)
         private val mac = ToolbarLayout(RemotePlatform.Mac, "SessionToolbar")
         private val pc = ToolbarLayout(RemotePlatform.Pc, "SessionToolbar.PC")
 

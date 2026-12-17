@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -37,8 +36,6 @@ import io.nekohasekai.screensharing.session.DebugInfoMonitor
 import io.nekohasekai.screensharing.session.RemotePlatform
 import io.nekohasekai.screensharing.session.ServerDialect
 import io.nekohasekai.screensharing.session.SessionController
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -74,18 +71,6 @@ fun DebugInfoView(controller: SessionController, modifier: Modifier = Modifier) 
     val deviceName = if (LocalConfiguration.current.isTablet) "This Tablet" else "This Phone"
 
     val monitor = controller.debugInfo
-    LaunchedEffect(controller) {
-        monitor.start()
-        try {
-            while (isActive) {
-                controller.sampleDebugInfo()
-                delay(1_000)
-            }
-        } finally {
-            monitor.stop()
-        }
-    }
-
     val figures = monitor.figures
     val network = figures?.networkMilliseconds
     val remote = figures?.remoteMilliseconds

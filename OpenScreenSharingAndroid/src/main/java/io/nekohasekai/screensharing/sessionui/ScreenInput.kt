@@ -21,6 +21,7 @@ import io.nekohasekai.screensharing.model.FingerInputMode
 import io.nekohasekai.screensharing.model.PenShortcutAction
 import io.nekohasekai.screensharing.session.CursorShape
 import io.nekohasekai.screensharing.session.CursorThemeStore
+import io.nekohasekai.screensharing.session.DisplaySelection
 import io.nekohasekai.screensharing.session.GesturePhase
 import io.nekohasekai.screensharing.session.PointerButtons
 import io.nekohasekai.screensharing.session.RemoteTouch
@@ -117,7 +118,7 @@ class ScreenInput(
     private val stylusTapSequence = StylusTapSequence(300L, touchSlop * 2)
     private val spanSlop = touchSlop * 2
     private val handler = Handler(Looper.getMainLooper())
-    private val penQuickMenu = PenQuickMenu(view, controller)
+    internal val penQuickMenu = PenQuickMenu(view, controller)
     private var stylusHoldTask: Runnable? = null
     private var stylusClickTask: Runnable? = null
     private var stylusLoupeTask: Runnable? = null
@@ -250,6 +251,36 @@ class ScreenInput(
         }
     }
 
+    private var displaySwipeStart: Offset? = null
+
+    private fun trackDisplaySwipe(event: MotionEvent) {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL || event.pointerCount > 3) displaySwipeStart = null
+        if (event.pointerCount != 3 || !AppSettings.swipeDisplays || !controller.showsDisplayPicker ||
+            !controller.isControlling || controller.isDragLocked || controller.isZoomModeOn || drag.isDragging ||
+            !view.hasWindowFocus() || (AppSettings.stylusRejectsPalm && stylusPalmGuard.rejectsFinger(event.eventTime)) ||
+            (0..2).any { !isScreenFinger(event, it) }
+        ) {
+            displaySwipeStart = null
+            return
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (claimedTouches.isNotEmpty()) return
+            rejectExistingFingerInput()
+            displaySwipeStart = centroid((0..2).map { point(event, it) })
+            (0..2).forEach { claimedTouches.add(event.getPointerId(it)) }
+        }
+        if (action != MotionEvent.ACTION_POINTER_UP) return
+        val start = displaySwipeStart ?: return
+        displaySwipeStart = null
+        if (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0) return
+        val delta = centroid((0..2).map { point(event, it) }) - start
+        val displays = controller.displays
+        val current = displays.indexOfFirst { DisplaySelection.Display(it.id) == controller.displaySelection }
+        val target = adjacentDisplay(current, displays.size, delta.x / density, delta.y / density) ?: return
+        controller.selectDisplay(DisplaySelection.Display(displays[target].id))
+    }
+
     fun onTouchEvent(event: MotionEvent): Boolean {
         sessionStateDidChange()
         for (index in 0 until event.pointerCount) {
@@ -279,12 +310,13 @@ class ScreenInput(
             pad = null
         }
         velocityTracker?.addMovement(event)
+        trackDisplaySwipe(event)
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 locations[event.getPointerId(index)] = point(event, index)
                 windowTouchBegan(event, index)
-                touchesBegan(event, index)
+                if (event.getPointerId(index) !in claimedTouches) touchesBegan(event, index)
             }
             MotionEvent.ACTION_MOVE -> touchesMoved(event)
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
@@ -1022,6 +1054,17 @@ class ScreenInput(
         }
     }
 
+    private val precisionMotion = PrecisionMotion()
+
+    private fun penPoint(location: Offset): Offset {
+        if (!controller.precisionPen) {
+            precisionMotion.reset()
+            return view.surface.imagePoint(location)
+        }
+        val cursor = view.surface.viewPoint(controller.pointerPosition)
+        return view.surface.imagePoint(precisionMotion.move(location, cursor))
+    }
+
     fun onHoverEvent(event: MotionEvent): Boolean {
         sessionStateDidChange()
         val location = point(event, 0)
@@ -1034,6 +1077,7 @@ class ScreenInput(
         if (isStylus(event, 0)) {
             PenInputTelemetry.record(event, force = action != MotionEvent.ACTION_HOVER_MOVE)
             if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                precisionMotion.reset()
                 stylusPalmGuard.hover(near = false, event.eventTime)
                 cancelStylusLoupe()
                 cancelStylusShortcuts()
@@ -1049,7 +1093,7 @@ class ScreenInput(
         when (action) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 if (!overToolbar(windowPoint(location)) && view.surface.imageRect.inflate(HOVER_MARGIN * density).contains(location)) {
-                    controller.movePointer(view.surface.imagePoint(location))
+                    controller.movePointer(if (isStylus(event, 0)) penPoint(location) else view.surface.imagePoint(location))
                 }
             }
             MotionEvent.ACTION_HOVER_EXIT -> controller.pointerLeftScreen()
@@ -1063,7 +1107,7 @@ class ScreenInput(
             return
         }
         controller.stopScrollMomentum()
-        controller.movePointer(view.surface.imagePoint(location))
+        controller.movePointer(penPoint(location))
         stylusScroll = ScrollStream(usesPhases = controller.sendsGesturesToMac)
         stylusScrollDynamics.reset()
         stylusButtonGesture.begin(id, location.x, location.y, alreadyScrolling)
@@ -1085,7 +1129,7 @@ class ScreenInput(
             delta.y,
             event.eventTime,
             density,
-            pressure,
+            pressure?.let { PenCalibration.normalize(it, AppSettings.pressureFloor, AppSettings.pressureCeiling) * AppSettings.pressureGain },
             acceleratesHover = hover && AppSettings.stylusHoverAccelerates,
             locksAxis = AppSettings.stylusScrollLocksAxis,
         )
@@ -1108,7 +1152,7 @@ class ScreenInput(
             cancelStylusLoupe()
             view.takeKeyFocus()
             controller.stopScrollMomentum()
-            controller.movePointer(view.surface.imagePoint(location))
+            controller.movePointer(penPoint(location))
             stylusHoverScroll = ScrollStream(usesPhases = controller.sendsGesturesToMac)
             stylusHoverDynamics.reset()
             stylusButtonAnchor = location
@@ -1141,6 +1185,8 @@ class ScreenInput(
     }
 
     fun cancelStylusInput() {
+        displaySwipeStart = null
+        precisionMotion.reset()
         endPanelScroll(cancelled = true)
         cancelStylusShortcuts()
         cancelStylusLoupe()
@@ -1251,7 +1297,7 @@ class ScreenInput(
 
     private fun clickStylusAt(location: Offset) {
         if (!allowsStylusButtonInput || !controller.pointerButtons.isEmpty || stylusTouches.isNotEmpty()) return
-        controller.movePointer(view.surface.imagePoint(location))
+        controller.movePointer(penPoint(location))
         controller.click(PointerButtons.Secondary)
     }
 
@@ -1266,6 +1312,7 @@ class ScreenInput(
         if (!allowsStylusButtonInput) return
         cancelStylusLoupe()
         when (action) {
+            PenShortcutAction.Precision -> controller.togglePrecision()
             PenShortcutAction.None -> Unit
             PenShortcutAction.QuickMenu -> penQuickMenu.show(location)
             PenShortcutAction.Keyboard -> controller.toggleKeyboard()
@@ -1274,7 +1321,7 @@ class ScreenInput(
             PenShortcutAction.ShowDesktop -> if (controller.canPerform(SystemCommand.ShowDesktop)) controller.perform(SystemCommand.ShowDesktop)
             PenShortcutAction.MousePanel -> controller.setMousePanelVisible(!AppSettings.showsMousePanel)
             PenShortcutAction.DragLock -> {
-                controller.movePointer(view.surface.imagePoint(location))
+                controller.movePointer(penPoint(location))
                 controller.setDragLocked(!controller.isDragLocked)
             }
             PenShortcutAction.FingerMode -> controller.toggleFingerInputMode()
@@ -1312,7 +1359,7 @@ class ScreenInput(
         if (view.stylusLoupePoint != null) {
             if (speed <= 350f) {
                 stylusLoupeAnchor = location
-                view.stylusLoupePoint = location
+                view.stylusLoupePoint = if (controller.precisionPen) view.surface.viewPoint(controller.pointerPosition) else location
                 return
             }
             cancelStylusLoupe()
@@ -1328,11 +1375,11 @@ class ScreenInput(
             if (view.hasWindowFocus() && !detached && controller.isControlling && controller.presentationRun == run &&
                 AppSettings.stylusShowsLoupe && !controller.isToolbarVisible && !controller.isZoomModeOn
             ) {
-                view.stylusLoupePoint = stylusHoverLocation
+                view.stylusLoupePoint = if (controller.precisionPen) view.surface.viewPoint(controller.pointerPosition) else stylusHoverLocation
             }
         }
         stylusLoupeTask = task
-        handler.postDelayed(task, 350L)
+        handler.postDelayed(task, AppSettings.loupeDelay.toLong())
     }
 
     private fun cancelStylusLoupe() {
@@ -1348,7 +1395,8 @@ class ScreenInput(
         val buttons = buttons(event, index)
         if (buttons.isEmpty) return
         pointerTouches.add(event.getPointerId(index))
-        controller.movePointer(view.surface.imagePoint(point(event, index)))
+        val location = point(event, index)
+        controller.movePointer(if (isStylus(event, index)) penPoint(location) else view.surface.imagePoint(location))
         controller.setPressedButtons(buttons)
     }
 
@@ -1356,7 +1404,7 @@ class ScreenInput(
         val id = event.getPointerId(index)
         if (id !in pointerTouches) return
         val location = point(event, index)
-        controller.movePointer(view.surface.imagePoint(location))
+        controller.movePointer(if (isStylus(event, index)) penPoint(location) else view.surface.imagePoint(location))
         val buttons = buttons(event, index)
         if (!buttons.isEmpty && buttons != controller.pointerButtons) controller.setPressedButtons(buttons)
         drag.begin(ScreenDrag.TouchKey(event.downTime, id), location, relative = false)

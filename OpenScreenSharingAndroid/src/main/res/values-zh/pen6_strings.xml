@@ -1,0 +1,28 @@
+<resources>
+    <string name="floating_keyboard">悬浮键盘按钮</string>
+    <string name="keyboard_tip">轻点打开键盘，长按编辑文本，拖动调整位置。</string>
+    <string name="auto_stash">闲置时将工具栏按钮收至屏幕边缘</string>
+    <string name="radial_menu">S Pen 环形快捷菜单</string>
+    <string name="precision_pen">精准模式</string>
+    <string name="precision_on">精准模式已开启 · 20%</string>
+    <string name="precision_off">已恢复笔尖直接定位</string>
+    <string name="pen_more">全部操作</string>
+    <string name="draft_title">发送文本到 Mac</string>
+    <string name="draft_button">文本</string>
+    <string name="draft_send">发送</string>
+    <string name="draft_cancel">取消</string>
+    <string name="draft_failed">请检查连接、松开组合键并退出密码输入框。</string>
+    <string name="dev_keys">快捷键</string>
+    <string name="pen_loupe_scale">放大倍数</string>
+    <string name="pen_loupe_delay">悬停延迟</string>
+    <string name="pen_pressure_gain">压感灵敏度</string>
+    <string name="draft_enter">加回车</string>
+    <string name="helper_button">在键盘旁显示 Mac 助手</string>
+    <string name="swipe_displays">三指左右滑动切换显示器</string>
+    <string name="pressure_start">校准压感</string>
+    <string name="pressure_reset">重置压感</string>
+    <string name="pressure_light">在上方测试区轻轻画一笔，然后抬笔。</string>
+    <string name="pressure_heavy">在上方测试区稍用力画一笔，然后抬笔。</string>
+    <string name="pressure_retry">压力差异不足，请先轻轻画长一点。</string>
+    <string name="pressure_done">压感范围 %1$d%% 至 %2$d%%</string>
+</resources>

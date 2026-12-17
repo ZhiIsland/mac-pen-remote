@@ -1,6 +1,14 @@
 package io.nekohasekai.screensharing.settings
 
 import android.annotation.SuppressLint
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import io.nekohasekai.screensharing.model.AppSettings
+import io.nekohasekai.screensharing.sessionui.PenCalibration
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -27,14 +35,61 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun PenDiagnosticsScreen(navigationIcon: @Composable () -> Unit) {
+    var calibrating by remember { mutableStateOf(false) }
+    var light by remember { mutableStateOf<Float?>(null) }
+    var retry by remember { mutableStateOf(false) }
     val reading = PenInputTelemetry.reading
     val unavailable = stringResource(R.string.pen_diag_unreported)
     fun number(value: Float?): String = value?.let { String.format(Locale.getDefault(), "%.2f", it) } ?: unavailable
     PageScaffold(stringResource(R.string.pen_diagnostics), navigationIcon) {
         SectionFooter(stringResource(R.string.pen_diag_help))
         ListGroup {
-            AndroidView(factory = { PenTestView(it) }, modifier = Modifier.fillMaxWidth().height(210.dp))
+            AndroidView(
+                factory = { context ->
+                    PenTestView(context) { value ->
+                        if (!calibrating) return@PenTestView
+                        val first = light
+                        if (value == null || (first != null && !PenCalibration.usable(first, value))) {
+                            retry = true
+                            light = null
+                        } else if (first == null) {
+                            light = value
+                            retry = false
+                        } else {
+                            AppSettings.pressureFloor = first
+                            AppSettings.pressureCeiling = value
+                            light = null
+                            calibrating = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(210.dp),
+            )
+            Row {
+                TextButton(onClick = { calibrating = !calibrating; light = null; retry = false }) {
+                    Text(stringResource(if (calibrating) R.string.draft_cancel else R.string.pressure_start))
+                }
+                TextButton(onClick = {
+                    AppSettings.pressureFloor = 0f
+                    AppSettings.pressureCeiling = 1f
+                    AppSettings.pressureGain = 1f
+                    light = null
+                    retry = false
+                    calibrating = false
+                }) { Text(stringResource(R.string.pressure_reset)) }
+            }
         }
+        SectionFooter(
+            when {
+                retry -> stringResource(R.string.pressure_retry)
+                light != null -> stringResource(R.string.pressure_heavy)
+                calibrating -> stringResource(R.string.pressure_light)
+                else -> stringResource(
+                    R.string.pressure_done, (AppSettings.pressureFloor * 100).roundToInt(),
+                    (AppSettings.pressureCeiling * 100).roundToInt(),
+                )
+            },
+        )
         ListGroup {
             val rows = listOf(
                 R.string.pen_diag_device to (reading?.device ?: stringResource(R.string.pen_diag_waiting)),
@@ -53,7 +108,8 @@ internal fun PenDiagnosticsScreen(navigationIcon: @Composable () -> Unit) {
 }
 
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
-private class PenTestView(context: Context) : View(context) {
+private class PenTestView(context: Context, val onStroke: (Float?) -> Unit) : View(context) {
+    private val samples = ArrayList<Float>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val density = resources.displayMetrics.density
     private var penX = -1f
@@ -75,6 +131,12 @@ private class PenTestView(context: Context) : View(context) {
             contact = event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN
         }
         pressure = if (contact) PenInputTelemetry.reading?.pressure ?: 0f else 0f
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> samples.clear()
+            MotionEvent.ACTION_CANCEL -> samples.clear()
+            MotionEvent.ACTION_UP -> onStroke(PenCalibration.stroke(samples))
+        }
+        if (contact && samples.size < 1024) samples.add(pressure)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) parent?.requestDisallowInterceptTouchEvent(false)
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || event.actionMasked == MotionEvent.ACTION_CANCEL) penX = -1f

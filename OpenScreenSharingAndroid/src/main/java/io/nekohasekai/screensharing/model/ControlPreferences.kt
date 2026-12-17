@@ -12,6 +12,7 @@ enum class FingerInputMode(@get:StringRes val title: Int) {
 
 @Serializable
 enum class PenMenuAction(@get:StringRes val title: Int) {
+    Precision(R.string.precision_pen),
     RightClick(R.string.pen_menu_right_click),
     MiddleClick(R.string.pen_menu_middle_click),
     DragLock(R.string.control_drag_lock),
@@ -34,6 +35,6 @@ enum class PenMenuAction(@get:StringRes val title: Int) {
     ;
 
     companion object {
-        val defaults = listOf(RightClick, MiddleClick, DragLock, Copy, Paste, Undo, Keyboard, MousePanel, FingerMode, MissionControl, ShowDesktop)
+        val defaults = listOf(Keyboard, RightClick, Precision, DragLock, Copy, Paste, Undo, MiddleClick, MousePanel, FingerMode, MissionControl, ShowDesktop)
     }
 }

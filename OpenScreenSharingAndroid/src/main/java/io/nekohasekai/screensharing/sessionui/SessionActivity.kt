@@ -2,26 +2,32 @@ package io.nekohasekai.screensharing.sessionui
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Rational
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.core.content.IntentCompat
@@ -39,6 +45,9 @@ import io.nekohasekai.screensharing.discovery.LocalNetworkAccess
 import io.nekohasekai.screensharing.home.LauncherShortcuts
 import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.model.KeyShortcuts
+import io.nekohasekai.screensharing.privacy.LocalPictureInPicture
+import io.nekohasekai.screensharing.privacy.PrivacyActivity
+import io.nekohasekai.screensharing.privacy.PrivacyOptions
 import io.nekohasekai.screensharing.session.MicrophoneSender
 import io.nekohasekai.screensharing.session.ScreenPicture
 import io.nekohasekai.screensharing.session.SessionActivityRegistry
@@ -48,7 +57,10 @@ import io.nekohasekai.screensharing.session.SessionRoute
 import io.nekohasekai.screensharing.session.WindowCredentials
 import kotlinx.coroutines.launch
 
-class SessionActivity : ComponentActivity() {
+class SessionActivity : PrivacyActivity() {
+    private var inPip by mutableStateOf(false)
+    private var starting = false
+
     class Holder : ViewModel() {
         var controller: SessionController? = null
 
@@ -112,25 +124,26 @@ class SessionActivity : ComponentActivity() {
         controller.onClose = { finishAndRemoveTask() }
         controller.microphonePermission = microphonePermission
         controller.notificationsPermission = notificationsPermission
-        if (controller.phase == SessionPhase.Idle) {
-            lifecycleScope.launch {
-                LocalNetworkAccess.request(controller.route.host, localNetworkAccess)
-                controller.start()
-            }
-        }
+
         updateFullScreen()
         observe(controller)
         setContent {
             AppTheme(darkTheme = controller.picture == ScreenPicture.None || isSystemInDarkTheme()) {
-                SessionScreen(controller) { view ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        view.setOnCapturedPointerListener { _, event ->
-                            noteMouseBack(event)
-                            false
+                if (!hasAccess || (inPip && (PrivacyOptions.lock || PrivacyOptions.privateScreen))) {
+                    LockedScreen()
+                    return@AppTheme
+                }
+                CompositionLocalProvider(LocalPictureInPicture provides inPip) {
+                    SessionScreen(controller) { view ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            view.setOnCapturedPointerListener { _, event ->
+                                noteMouseBack(event)
+                                false
+                            }
                         }
                     }
                 }
-                StorageNoticeHost()
+                if (!inPip) StorageNoticeHost()
             }
         }
     }
@@ -175,8 +188,48 @@ class SessionActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (hasAccess) onUnlocked()
+    }
+
+    override fun onUnlocked() {
+        controller.hasWindowFocus = hasWindowFocus()
         controller.setScreenVisible(true)
         controller.sceneDidBecomeActive()
+        if (!starting && controller.phase == SessionPhase.Idle) {
+            starting = true
+            lifecycleScope.launch {
+                try {
+                    LocalNetworkAccess.request(controller.route.host, localNetworkAccess)
+                    if (hasAccess && controller.phase == SessionPhase.Idle) controller.start()
+                } finally {
+                    starting = false
+                }
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !PrivacyOptions.pip || PrivacyOptions.lock ||
+            PrivacyOptions.privateScreen || isFinishing || isInPictureInPictureMode || isInMultiWindowMode ||
+            controller.phase != SessionPhase.Connected || controller.picture != ScreenPicture.Current ||
+            controller.credentialPrompt != null || controller.alert != null || controller.editingDraft || controller.sendsAudio ||
+            controller.isEditingQuickInputs || controller.isCustomizingToolbar || controller.isShowingResolution ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) return
+        controller.releaseAllKeys()
+        controller.screen?.setKeyboardVisible(false)
+        val ratio = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) Rational(16, 9) else Rational(9, 16)
+        try {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
+        } catch (_: IllegalStateException) {
+            // The activity may have left the foreground during the transition.
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
     }
 
     override fun onStop() {
@@ -187,11 +240,12 @@ class SessionActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        controller.hasWindowFocus = hasFocus
-        if (hasFocus) controller.sceneDidBecomeActive()
+        controller.hasWindowFocus = hasFocus && hasAccess
+        if (hasFocus && hasAccess) controller.sceneDidBecomeActive()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!hasAccess || inPip) return super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN && !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             suppressedHoverLocation = Offset(event.x, event.y)
             controller.updateSystemPointerHover(null)
@@ -200,6 +254,7 @@ class SessionActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!hasAccess || inPip) return super.dispatchGenericMotionEvent(event)
         noteMouseBack(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -254,6 +309,7 @@ class SessionActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!hasAccess || inPip) return super.dispatchKeyEvent(event)
         if (event.keyCode == handledKeyCode) {
             if (event.action == KeyEvent.ACTION_UP) handledKeyCode = null
             return true

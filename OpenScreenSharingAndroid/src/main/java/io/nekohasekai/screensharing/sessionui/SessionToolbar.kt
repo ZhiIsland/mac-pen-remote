@@ -202,8 +202,8 @@ fun FloatingToolbar(
         }
     }
     val nearHandle = controller.isPointerNearToolbarHandle
-    LaunchedEffect(visible, dragPoint != null, isSnapping, nearHandle, controller.isToolbarStashed, anchor) {
-        if (visible || dragPoint != null || isSnapping || nearHandle) {
+    LaunchedEffect(visible, dragPoint != null, isSnapping, nearHandle, controller.isToolbarStashed, anchor, AppSettings.stashToolbar) {
+        if (!AppSettings.stashToolbar || visible || dragPoint != null || isSnapping || nearHandle) {
             controller.isToolbarStashed = false
             return@LaunchedEffect
         }

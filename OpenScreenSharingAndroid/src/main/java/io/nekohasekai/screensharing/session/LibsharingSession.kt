@@ -94,6 +94,7 @@ import io.nekohasekai.screensharing.model.AppDirectory
 import io.nekohasekai.screensharing.model.ChromaSampling
 import io.nekohasekai.screensharing.model.RemoteProtocol
 import io.nekohasekai.screensharing.model.SessionQuality
+import io.nekohasekai.screensharing.privacy.PrivacyOptions
 import java.io.File
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
@@ -705,11 +706,15 @@ private class LibsharingHandler(
 
     override fun onClipboard(clipboard: LibsharingClipboard) {
         val forwarded = synchronized(lock) {
-            val forwarded = clipboardForwarded || clipboardForced
+            val forwarded = PrivacyOptions.receivesClipboard && ((clipboardForwarded && PrivacyOptions.syncAllowed) || clipboardForced)
             clipboardForced = false
             forwarded
         }
         if (!forwarded) return
+        if (!PrivacyOptions.allowSensitive && clipboard.items.any { item ->
+                item.flavors.any { it.type == "org.nspasteboard.ConcealedType" }
+            }
+        ) return
         val content = clipboard.items.mapNotNull { item ->
             buildMap {
                 for (flavor in item.flavors) {

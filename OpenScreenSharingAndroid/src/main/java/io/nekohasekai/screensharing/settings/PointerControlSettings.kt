@@ -50,10 +50,19 @@ internal fun PointerControlSettings(onEditMenu: () -> Unit) {
             colors = groupItemColors(),
             modifier = Modifier.clickable { pickingSpeed = true },
         )
+        SwitchRow(stringResource(R.string.floating_keyboard), AppSettings.floatingKeyboard, { AppSettings.floatingKeyboard = it })
+        SwitchRow(stringResource(R.string.helper_button), AppSettings.helperButton, { AppSettings.helperButton = it })
+        SwitchRow(stringResource(R.string.swipe_displays), AppSettings.swipeDisplays, { AppSettings.swipeDisplays = it })
+        SwitchRow(stringResource(R.string.auto_stash), AppSettings.stashToolbar, { AppSettings.stashToolbar = it })
+        SwitchRow(stringResource(R.string.radial_menu), AppSettings.radialMenu, { AppSettings.radialMenu = it })
+        PenChoice(R.string.pen_loupe_scale, AppSettings.loupeScale, listOf(1.5f, 2f, 2.5f, 3f, 4f, 5f), "×") { AppSettings.loupeScale = it }
+        PenChoice(R.string.pen_loupe_delay, AppSettings.loupeDelay, listOf(0, 150, 250, 350, 500, 750, 1000), " ms") { AppSettings.loupeDelay = it }
+        PenChoice(R.string.pen_pressure_gain, AppSettings.pressureGain, listOf(0.5f, 0.75f, 1f, 1.5f, 2f), "×") { AppSettings.pressureGain = it }
         SwitchRow(stringResource(R.string.control_pointer_acceleration), AppSettings.pointerAccelerates, { AppSettings.pointerAccelerates = it })
         SwitchRow(stringResource(R.string.control_mouse_panel), AppSettings.showsMousePanel, { AppSettings.showsMousePanel = it }, icon = Icons.Outlined.Mouse)
         SettingsLink(Icons.Outlined.Tune, stringResource(R.string.control_edit_pen_menu), onEditMenu)
     }
+    SectionFooter(stringResource(R.string.keyboard_tip))
     SectionFooter(stringResource(R.string.control_input_help))
     if (pickingMode) {
         ChoiceDialog(
@@ -124,5 +133,23 @@ internal fun PenMenuSettings(navigationIcon: @Composable () -> Unit) {
             }
         }
         TextButton(onClick = { AppSettings.penMenuActions = PenMenuAction.defaults }) { Text(stringResource(R.string.control_reset_menu)) }
+    }
+}
+
+@Composable
+private fun <T : Any> PenChoice(title: Int, value: T, choices: List<T>, suffix: String, select: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text(stringResource(title)) },
+        supportingContent = { Text("$value$suffix") },
+        colors = groupItemColors(),
+        modifier = Modifier.clickable { open = true },
+    )
+    if (open) {
+        ChoiceDialog(
+            stringResource(title), choices.map { it to "$it$suffix" }, value,
+            onSelect = { select(it); open = false },
+            onDismiss = { open = false },
+        )
     }
 }

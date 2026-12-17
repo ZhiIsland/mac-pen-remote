@@ -80,6 +80,11 @@ fun SessionScreen(
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    var helperOpen by remember(controller) { mutableStateOf(false) }
+    val showHelper = {
+        controller.screen?.setKeyboardVisible(false)
+        helperOpen = true
+    }
     var screenView by remember { mutableStateOf<RemoteScreenView?>(null) }
 
     BoxWithConstraints(
@@ -135,7 +140,7 @@ fun SessionScreen(
         val pointerLockAvailable = SessionCommand.PointerLock.isOffered(controller) && controller.canLockPointer
         val pointerLockPaused =
             (controller.isToolbarVisible && !controller.isToolbarDocked) || controller.isZoomModeOn || !controller.isControlling ||
-                controller.isKeyboardVisible || controller.picture == ScreenPicture.None || controller.isShowingResolution ||
+                helperOpen || controller.editingDraft || controller.isKeyboardVisible || controller.picture == ScreenPicture.None || controller.isShowingResolution ||
                 controller.isCustomizingToolbar || controller.isEditingQuickInputs || controller.credentialPrompt != null ||
                 controller.alert != null
         val locksPointer =
@@ -175,6 +180,8 @@ fun SessionScreen(
             }
         }
 
+        if (io.nekohasekai.screensharing.privacy.LocalPictureInPicture.current) return@BoxWithConstraints
+        NetworkStatus(controller, Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing))
         if (AppSettings.showsDebugInfo && controller.phase.isActive) {
             val debugObstructions = screenView?.debugInfoObstructions
             DebugInfoView(
@@ -226,6 +233,14 @@ fun SessionScreen(
         if (placement != null) {
             FloatingToolbar(controller, plan, placement, floatingInsets, obstructions, closesToolbar, controller::close)
         }
+        if (controller.isControlling && !controller.isKeyboardVisible && !controller.editingDraft &&
+            !controller.isToolbarVisible && !controller.isCustomizingToolbar && !controller.isEditingQuickInputs &&
+            !controller.isShowingResolution && controller.alert == null && controller.credentialPrompt == null &&
+            !AppSettings.showsMousePanel && !controller.isDragLocked && AppSettings.floatingKeyboard
+        ) {
+            KeyboardLauncher(controller, showHelper)
+        }
+        if (controller.editingDraft && controller.isControlling) DraftEditor(controller)
         if (controller.isKeyboardVisible) {
             val view = screenView
             DisposableEffect(view) {
@@ -233,6 +248,11 @@ fun SessionScreen(
             }
             KeyboardAccessoryBar(
                 controller,
+                showHelper,
+                {
+                    controller.screen?.setKeyboardVisible(false)
+                    view?.input?.penQuickMenu?.show(view.surface.viewPoint(controller.pointerPosition))
+                },
                 Modifier
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
@@ -240,11 +260,17 @@ fun SessionScreen(
             )
         }
 
+        screenView?.input?.penQuickMenu?.let { menu ->
+            menu.ring?.let { PenRingOverlay(it, menu::dismiss) }
+        }
         if (controller.isCustomizingToolbar) {
             CustomizeToolbarView(controller, toolbarSlots) { controller.isCustomizingToolbar = false }
         }
     }
 
+    if (!io.nekohasekai.screensharing.privacy.LocalPictureInPicture.current) {
+        io.nekohasekai.screensharing.helper.MacHelper(controller, screenView, helperOpen) { helperOpen = false }
+    }
     if (controller.isEditingQuickInputs) {
         FormDialog(onDismissRequest = { controller.isEditingQuickInputs = false }) {
             QuickInputView(onClose = { controller.isEditingQuickInputs = false })

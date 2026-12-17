@@ -185,6 +185,7 @@ private fun SettingsScreen(navController: NavController) {
             SettingsLink(Icons.AutoMirrored.Outlined.Input, stringResource(R.string.settings_quick_input)) { navController.navigate("settings/quick_input") }
             SettingsLink(Icons.Outlined.Tune, stringResource(R.string.settings_control)) { navController.navigate("settings/control") }
         }
+        io.nekohasekai.screensharing.privacy.PrivacySettings()
         SectionHeader(stringResource(R.string.model_debug))
         ListGroup {
             val unread = crashReports().orEmpty().count { !it.isRead }
@@ -276,6 +277,7 @@ private fun ControlSettingsView(navigationIcon: @Composable () -> Unit, onOpenCu
             )
         }
         PointerControlSettings(onPenMenu)
+        NetworkSettings()
         SectionHeader(stringResource(R.string.pen_settings_title))
         ListGroup {
             SwitchRow(
@@ -329,6 +331,7 @@ private fun PenShortcutRow(title: String, selected: PenShortcutAction, onSelect:
     val choices = PenShortcutAction.entries.map { action ->
         action to stringResource(
             when (action) {
+                PenShortcutAction.Precision -> R.string.precision_pen
                 PenShortcutAction.None -> R.string.pen_action_none
                 PenShortcutAction.QuickMenu -> R.string.pen_action_quick_menu
                 PenShortcutAction.Keyboard -> R.string.pen_action_keyboard

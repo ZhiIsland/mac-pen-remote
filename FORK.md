@@ -2,6 +2,13 @@
 
 An independent Android fork of [Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing), based on commit `da5b851dc45c7f396a89cafaadcb6fb311c7f26a`. This fork is not affiliated with the upstream author or Edovia Screens. The original GPL-3.0-or-later license and attribution remain in [LICENSE](LICENSE).
 
+## Android 1.1.0-pen.10
+
+- [键盘、S Pen、画中画、隐私与 Mac Helper 使用说明](docs/android-privacy-and-helper.md)
+- [网络模式、重连与卡顿恢复](docs/android-network-controls.md)
+
+The optional Mac Helper is built separately using `./MacHelper/build.sh`. Ordinary screen sharing and local pen controls work without it.
+
 ## Pen controls
 
 - Pen tip without the side button: normal left click and drag.

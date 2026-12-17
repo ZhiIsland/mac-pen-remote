@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -422,6 +423,9 @@ private fun ReorderableCollectionItemScope.ComputerItem(
     val openInNewWindowLabel = stringResource(R.string.home_open_in_new_window)
     val editLabel = stringResource(R.string.edit)
     val deleteLabel = stringResource(R.string.delete)
+    val wakeLabel = stringResource(R.string.privacy_wake)
+    var waking by remember(computer.id) { mutableStateOf(false) }
+    if (waking) io.nekohasekai.screensharing.privacy.WakeDialog(computer) { waking = false }
     val moveUpLabel = stringResource(R.string.move_up)
     val moveDownLabel = stringResource(R.string.move_down)
     Box {
@@ -458,6 +462,7 @@ private fun ReorderableCollectionItemScope.ComputerItem(
                     }
                     customActions = buildList {
                         actions.openInNewWindow?.let { open -> add(CustomAccessibilityAction(openInNewWindowLabel) { open(computer).let { true } }) }
+                        if (computer.remoteProtocol == RemoteProtocol.Vnc) add(CustomAccessibilityAction(wakeLabel) { waking = true; true })
                         add(CustomAccessibilityAction(editLabel) { actions.edit(computer).let { true } })
                         add(CustomAccessibilityAction(deleteLabel) { actions.delete(computer).let { true } })
                         if (actions.canMove(computer, -1)) add(CustomAccessibilityAction(moveUpLabel) { actions.move(computer, -1).let { true } })
@@ -480,6 +485,16 @@ private fun ReorderableCollectionItemScope.ComputerItem(
                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
                 )
                 HorizontalDivider()
+            }
+            if (computer.remoteProtocol == RemoteProtocol.Vnc) {
+                DropdownMenuItem(
+                    text = { Text(wakeLabel) },
+                    onClick = {
+                        setMenu(null)
+                        waking = true
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null) },
+                )
             }
             DropdownMenuItem(
                 text = { Text(editLabel) },

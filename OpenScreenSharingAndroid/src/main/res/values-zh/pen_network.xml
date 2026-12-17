@@ -1,0 +1,11 @@
+<resources>
+    <string name="pen_net_section">远程连接</string>
+    <string name="pen_net_mode">VNC 网络模式</string>
+    <string name="pen_net_auto">自动</string>
+    <string name="pen_net_office">办公</string>
+    <string name="pen_net_smooth">流畅</string>
+    <string name="pen_net_saver">省流</string>
+    <string name="pen_net_overlay">悬浮显示精简网络状态</string>
+    <string name="pen_net_recovery">切换网络或画面卡住时请求刷新</string>
+    <string name="pen_net_hint">模式在下次连接 VNC 时生效。自动模式在网络拥堵时降低标准 VNC 的更新频率，办公注重文字清晰度，流畅优先保证动态画面，省流减少画面更新。高性能模式在连接时协商带宽。卡顿恢复只请求新画面，不会因桌面静止而断开连接。</string>
+</resources>

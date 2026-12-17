@@ -166,6 +166,7 @@ class SessionController(
     var phase: SessionPhase
         get() = phaseState
         private set(value) {
+            if (value != SessionPhase.Connected) stopNetworkMonitor()
             phaseState = value
             SessionActivityRegistry.set(this, value.isActive)
         }
@@ -179,9 +180,16 @@ class SessionController(
         private set
     var usesHighPerformance: Boolean by mutableStateOf(route.remoteProtocol == RemoteProtocol.Vnc && route.usesHighPerformance)
         private set
+    private var savedQuality = SessionQuality.Adaptive
     var quality: SessionQuality by mutableStateOf(SessionQuality.Adaptive)
         private set
     private var networkConfiguration: NetworkConfiguration by mutableStateOf(NetworkConfiguration())
+    private var baseConfiguration = NetworkConfiguration()
+    private var networkPolicy = NetworkPolicy(NetworkMode.Auto)
+    internal val networkMode get() = networkPolicy.mode
+    private var networkMonitor: Job? = null
+    private var manualQuality = false
+    private var appliedRate = 0
     var clipboardSharing: Boolean by mutableStateOf(true)
         private set
     var info: SessionInfo by mutableStateOf(SessionInfo.of(route.remoteProtocol, route.knownPlatform))
@@ -398,6 +406,7 @@ class SessionController(
                     trustedFingerprint = stored.trustedFingerprint
                 }
                 networkConfiguration = stored?.networkConfiguration ?: NetworkConfiguration()
+                baseConfiguration = networkConfiguration
                 val username = route.username ?: stored?.username ?: ""
                 val savedPassword = stored?.takeIf { it.username == username }?.password
                 passwordUpdate = PasswordUpdate.Keep
@@ -522,7 +531,7 @@ class SessionController(
     }
 
     private fun restore(memory: SessionMemory) {
-        quality = memory.quality
+        savedQuality = memory.quality
         mode = if (memory.observes) SessionMode.Observe else SessionMode.Control
         clipboardSharing = memory.sharesClipboard
         resolutionScale = memory.resolutionScale
@@ -539,7 +548,7 @@ class SessionController(
     private val memory: SessionMemory
         get() =
             SessionMemory(
-                quality = quality,
+                quality = savedQuality,
                 observes = mode == SessionMode.Observe,
                 sharesClipboard = clipboardSharing,
                 resolutionScale = resolutionScale,
@@ -558,6 +567,7 @@ class SessionController(
     }
 
     private fun captureThumbnail() {
+        if (!io.nekohasekai.screensharing.privacy.PrivacyOptions.thumbnails) return
         val computerID = computerID
         if (phase != SessionPhase.Connected || computerID == null) return
         App.scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -612,7 +622,7 @@ class SessionController(
         val keepsAlive = computer?.keepsAlive ?: false
         val disablesUDP = computer?.disablesUDP ?: false
         reversesScrolling = computer?.reversesScrolling ?: false
-        val endpoints = computer?.endpoints ?: listOf(ComputerEndpoint(address = activeAddress, networkConfiguration = networkConfiguration))
+        val endpoints = computer?.endpoints ?: listOf(ComputerEndpoint(address = activeAddress, networkConfiguration = baseConfiguration))
         val endpoint = resolvedEndpoint ?: endpoints.singleOrNull()
         if (endpoint != null) {
             openSession(endpoint, credentials, keepsAlive, disablesUDP)
@@ -633,7 +643,13 @@ class SessionController(
         disablesUDP: Boolean,
     ) {
         activeAddress = endpoint.address
-        networkConfiguration = endpoint.networkConfiguration
+        baseConfiguration = endpoint.networkConfiguration
+        val profile = if (route.remoteProtocol == RemoteProtocol.Vnc) NetworkPreferences.mode else NetworkMode.Auto
+        networkPolicy = NetworkPolicy(profile)
+        networkConfiguration = profile.configure(baseConfiguration)
+        manualQuality = false
+        appliedRate = networkPolicy.updateRate(screenRefreshRate)
+        quality = networkPolicy.quality(savedQuality)
         hdrEnabled = hdrPreference && DecoderCapabilities.current.supportsHDR && networkSupportsHDR
         highPerformanceStartPending = usesHighPerformance
         hasPicture = false
@@ -660,7 +676,7 @@ class SessionController(
                 sharesClipboard = clipboardSharing,
                 receivesAudio = receivesAudio,
                 sendsAudio = sendsAudio,
-                updateRate = screenRefreshRate,
+                updateRate = appliedRate,
                 awaitsVirtualDisplay = wantsVirtualDisplay,
                 networkConfiguration = networkConfiguration,
                 keepsAlive = keepsAlive,
@@ -747,6 +763,9 @@ class SessionController(
     }
 
     private fun teardown() {
+        stopNetworkMonitor()
+        editingDraft = false
+        precisionPen = false
         highPerformancePictureTimeout.cancel()
         captureThumbnail()
         assistCursorShown = false
@@ -906,7 +925,7 @@ class SessionController(
                 val seconds = min(1 shl (attempt - 1), 8)
                 reconnectTask =
                     App.scope.launch(Dispatchers.Main) {
-                        delay(seconds * 1000L)
+                        NetworkHandoff.waitBeforeRetry(seconds)
                         if (this@SessionController.phase !is SessionPhase.Reconnecting) return@launch
                         connect(credentials)
                         this@SessionController.phase = SessionPhase.Reconnecting(attempt)
@@ -954,6 +973,7 @@ class SessionController(
                 requestVirtualDisplay()
                 startHighPerformanceIfDisplayReady()
                 watchHighPerformancePicture()
+                startNetworkMonitor()
                 closeIfSuspending()
             }
 
@@ -1129,6 +1149,11 @@ class SessionController(
         highPerformancePictureTimeout.start(
             isBackground = { sceneInBackground },
             isPending = { session === watchedSession && usesHighPerformance && !hasPicture && !isClosing && phase == SessionPhase.Connected },
+            requestKeyframe = {
+                if (NetworkPreferences.recovery && !highPerformanceStartPending && !awaitsVirtualDisplay) {
+                    watchedSession?.requestKeyframe()
+                }
+            },
             timedOut = {
                 if (!fallbackToStandard()) {
                     failHighPerformance(MediaFailure(MediaFailure.Kind.Network, App.instance.getString(R.string.pen_media_timeout)))
@@ -1168,7 +1193,7 @@ class SessionController(
         if (sameClipboard(clipboard, lastRemoteClipboard)) return
         lastRemoteClipboard = clipboard
         if (clipboard.isEmpty()) return
-        ClipboardAccess.write(clipboard)?.let { syncedClipboardChangeCount = it }
+        ClipboardAccess.write(clipboard, this)?.let { syncedClipboardChangeCount = it }
     }
 
     internal fun handle(cursorMovedTo: Offset) {
@@ -1627,7 +1652,9 @@ class SessionController(
 
     @JvmName("changeQuality")
     fun setQuality(newQuality: SessionQuality) {
-        if (newQuality == quality) return
+        manualQuality = true
+        if (newQuality == quality && newQuality == savedQuality) return
+        savedQuality = newQuality
         quality = newQuality
         rememberState()
         session?.setQuality(newQuality)
@@ -1815,7 +1842,8 @@ class SessionController(
     fun screenRefreshRateDidChange(rate: Int) {
         if (rate <= 0 || rate == screenRefreshRate) return
         screenRefreshRate = rate
-        session?.setUpdateRate(rate)
+        appliedRate = networkPolicy.updateRate(rate)
+        session?.setUpdateRate(appliedRate)
     }
 
     private fun requestVirtualDisplay(holdingPicture: Boolean = false) {
@@ -1856,7 +1884,7 @@ class SessionController(
         syncedClipboardChangeCount = changeCount
         readingClipboard = true
         App.scope.launch(Dispatchers.Main) {
-            val (content, explanation) = ClipboardAccess.read()
+            val (content, explanation) = ClipboardAccess.read(automatic = true)
             readingClipboard = false
             if (explanation != null) {
                 alert = explanation
@@ -1899,6 +1927,7 @@ class SessionController(
     fun getClipboardFromRemote() {
         lastRemoteClipboard = null
         try {
+            ClipboardAccess.expectManualReceive(this)
             connectedSession.requestClipboard()
         } catch (error: Exception) {
             alert = AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), error)
@@ -1917,6 +1946,45 @@ class SessionController(
 
     fun setScale(scale: ScaleMode) {
         screen?.applyScale(scale)
+    }
+
+    var editingDraft by mutableStateOf(false)
+    var precisionPen by mutableStateOf(false)
+        private set
+
+    fun togglePrecision() {
+        if (!isControlling) return
+        precisionPen = !precisionPen
+        if (precisionPen) setNativeTouch(false)
+        notice = SessionNotice(App.instance.getString(if (precisionPen) R.string.precision_on else R.string.precision_off))
+    }
+
+    fun editDraft() {
+        if (!isControlling) return
+        screen?.setKeyboardVisible(false)
+        editingDraft = true
+    }
+
+    fun submitDraft(text: String, returnAfter: Boolean): Boolean {
+        val target = session ?: return false
+        if (!editingDraft || !isControlling || secureInput || text.isEmpty() || lockedModifiers.isNotEmpty() || pressedModifiers.isNotEmpty()) return false
+        if (info.dialect != ServerDialect.Apple && (text.any { it.isISOControl() } || text.any { it.isSurrogate() })) return false
+        screen?.forgetTypedText()
+        stickyModifiers = emptySet()
+        return try {
+            if (info.dialect == ServerDialect.Apple) target.pasteText(text) else target.sendText(text)
+            if (returnAfter) tap(MacKey.returnKey, emptySet())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun developerKey(key: MacKey, modifier: ModifierKey) {
+        if (!isControlling || secureInput || lockedModifiers.isNotEmpty() || pressedModifiers.isNotEmpty()) return
+        screen?.forgetTypedText()
+        stickyModifiers = emptySet()
+        tap(key, setOf(modifier))
     }
 
     fun toggleKeyboard() {
@@ -1980,6 +2048,7 @@ class SessionController(
         if (on == isNativeTouchOn) return
         isNativeTouchOn = on
         if (on) {
+            precisionPen = false
             if (touchesNatively && !isSystemPointerOverPicture && !isPointerLocked) {
                 hidePointerForTouch()
             }
@@ -2098,6 +2167,7 @@ class SessionController(
 
     private fun sendPointer(buttons: PointerButtons) {
         if (holdsPointer) return
+        if (!buttons.isEmpty) networkPolicy.noteInteraction()
         session?.sendPointer(floor(pointerPosition.x).toInt(), floor(pointerPosition.y).toInt(), buttons, clickCount)
     }
 
@@ -2816,11 +2886,63 @@ class SessionController(
         key: MacKey,
         down: Boolean,
     ) {
+        if (down && !key.isModifier) networkPolicy.noteInteraction()
         session?.sendKey(key, keyboardType, down)
     }
 
-    fun sampleDebugInfo() {
-        debugInfo.sample(if (phase == SessionPhase.Connected) session?.statistics() else null)
+    private fun stopNetworkMonitor() {
+        networkMonitor?.cancel()
+        networkMonitor = null
+        if (debugInfo.presentationRun != null) debugInfo.stop()
+    }
+
+    private fun startNetworkMonitor() {
+        val target = session ?: return
+        stopNetworkMonitor()
+        debugInfo.start()
+        networkMonitor = App.scope.launch(Dispatchers.Main) {
+            var previousNetwork = NetworkHandoff.current()
+            var previousLosses = 0L
+            while (isActive && session === target && phase == SessionPhase.Connected) {
+                delay(1_000)
+                if (sceneInBackground || !screenVisible) {
+                    networkPolicy.resetSamples()
+                    debugInfo.sample(null)
+                    continue
+                }
+                val statistics = target.statistics()
+                debugInfo.sample(statistics)
+                val figures = debugInfo.figures
+                val currentNetwork = NetworkHandoff.current()
+                val switched = previousNetwork != currentNetwork && currentNetwork != null
+                previousNetwork = currentNetwork
+                val losses = statistics?.video?.losses ?: 0L
+                val refresh = networkPolicy.sample(
+                    statistics?.roundTripMilliseconds,
+                    figures?.loss,
+                    figures?.readyPerSecond,
+                    figures?.shownPerSecond,
+                    losses > previousLosses,
+                )
+                previousLosses = losses
+                if (NetworkPreferences.recovery && (switched || refresh) && hasPicture &&
+                    !awaitsVirtualDisplay && !awaitsResolutionChange && !highPerformanceStartPending
+                ) {
+                    if (isVideo) target.requestKeyframe() else target.requestRefresh()
+                }
+                if (route.remoteProtocol != RemoteProtocol.Vnc || usesHighPerformance) continue
+                val rate = networkPolicy.updateRate(screenRefreshRate)
+                if (rate != appliedRate) {
+                    appliedRate = rate
+                    target.setUpdateRate(rate)
+                }
+                val nextQuality = networkPolicy.quality(savedQuality)
+                if (!manualQuality && nextQuality != quality) {
+                    quality = nextQuality
+                    target.setQuality(nextQuality)
+                }
+            }
+        }
     }
 
     val presentationRun: Int? get() = debugInfo.presentationRun

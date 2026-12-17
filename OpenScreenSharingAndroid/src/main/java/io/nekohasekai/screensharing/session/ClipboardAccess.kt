@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.text.Html
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -16,11 +17,15 @@ import io.nekohasekai.screensharing.R
 import io.nekohasekai.screensharing.app.AlertState
 import io.nekohasekai.screensharing.app.MessageError
 import io.nekohasekai.screensharing.model.AppDirectory
+import io.nekohasekai.screensharing.privacy.ClipboardPolicy
+import io.nekohasekai.screensharing.privacy.PrivacyActivity
+import io.nekohasekai.screensharing.privacy.PrivacyOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.WeakHashMap
 import kotlin.random.Random
 
 object ClipboardAccess {
@@ -64,7 +69,25 @@ object ClipboardAccess {
             return known
         }
 
-    fun write(content: ClipboardContent): Long? {
+    private fun hasPairingCode(content: ClipboardContent): Boolean = content.any { flavors ->
+        listOf(UTF8_PLAIN_TEXT, HTML, URL).any { type ->
+            flavors[type]?.let { ClipboardPolicy.containsPairingCode(it.decodeToString()) } == true
+        }
+    }
+
+    private val manualReceives = WeakHashMap<SessionController, Long>()
+
+    fun expectManualReceive(session: SessionController) {
+        manualReceives[session] = SystemClock.elapsedRealtime() + 5_000
+    }
+
+    fun write(content: ClipboardContent, session: SessionController): Long? {
+        val manual = (manualReceives.remove(session) ?: -1L) >= SystemClock.elapsedRealtime()
+        if (PrivacyActivity.locked || !ClipboardPolicy.allows(
+                PrivacyOptions.clipboardDirection, false, manual, content.any { CONCEALED in it }, PrivacyOptions.allowSensitive,
+            )
+        ) return null
+        if (hasPairingCode(content)) return null
         val previous = folder.listFiles().orEmpty()
         val mimeTypes = LinkedHashSet<String>()
         val items = ArrayList<ClipData.Item>()
@@ -120,15 +143,20 @@ object ClipboardAccess {
         return FileProvider.getUriForFile(App.instance, "${App.instance.packageName}.files", file)
     }
 
-    suspend fun read(): Pair<ClipboardContent, AlertState?> {
+    suspend fun read(automatic: Boolean = false): Pair<ClipboardContent, AlertState?> {
+        fun allowed(sensitive: Boolean) = !PrivacyActivity.locked &&
+            ClipboardPolicy.allows(PrivacyOptions.clipboardDirection, true, !automatic, sensitive, PrivacyOptions.allowSensitive)
+        if (!allowed(false)) return emptyList<Map<String, ByteArray>>() to null
         val clip = runCatching { manager.primaryClip }
         val (content, error) = clip.getOrNull()?.let { primary ->
+            if (!allowed(primary.description.extras?.getBoolean(SENSITIVE) == true)) return emptyList<Map<String, ByteArray>>() to null
             if ((0 until primary.itemCount).any { primary.getItemAt(it).uri?.scheme == "content" }) {
                 withContext(Dispatchers.IO) { load(primary) }
             } else {
                 load(primary)
             }
         } ?: (emptyList<Map<String, ByteArray>>() to clip.exceptionOrNull())
+        if (hasPairingCode(content) || !allowed(content.any { CONCEALED in it })) return emptyList<Map<String, ByteArray>>() to null
         if (content.isNotEmpty() || error == null) return content to null
         return content to AlertState.failure(App.instance.getString(R.string.session_clipboard_sync_failed), error)
     }

@@ -1,0 +1,11 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="pen_net_section">Remote connection</string>
+    <string name="pen_net_mode">VNC network profile</string>
+    <string name="pen_net_auto">Automatic</string>
+    <string name="pen_net_office">Office</string>
+    <string name="pen_net_smooth">Smooth</string>
+    <string name="pen_net_saver">Data saver</string>
+    <string name="pen_net_overlay">Show compact network statistics</string>
+    <string name="pen_net_recovery">Refresh after stalls and network switches</string>
+    <string name="pen_net_hint">Profiles apply on the next VNC connection. Automatic reduces standard VNC updates during congestion. Office favors text clarity. Smooth favors motion. Data saver requests fewer updates. High Performance negotiates bandwidth at connection time. Recovery requests fresh frames without disconnecting a static desktop.</string>
+</resources>

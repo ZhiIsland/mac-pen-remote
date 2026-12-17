@@ -9,10 +9,18 @@ import kotlinx.coroutines.launch
 internal class FirstPictureWatchdog(private val scope: CoroutineScope) {
     private var job: Job? = null
 
-    fun start(isBackground: () -> Boolean, isPending: () -> Boolean, timedOut: () -> Unit) {
+    fun start(
+        isBackground: () -> Boolean,
+        isPending: () -> Boolean,
+        requestKeyframe: () -> Unit = {},
+        timedOut: () -> Unit,
+    ) {
         cancel()
         job = scope.launch {
-            delay(TIMEOUT_MILLIS)
+            delay(KEYFRAME_MILLIS)
+            if (!isPending()) return@launch
+            if (!isBackground()) requestKeyframe()
+            delay(TIMEOUT_MILLIS - KEYFRAME_MILLIS)
             while (isPending() && isBackground()) delay(500)
             if (isPending()) timedOut()
         }
@@ -24,6 +32,7 @@ internal class FirstPictureWatchdog(private val scope: CoroutineScope) {
     }
 
     companion object {
+        private const val KEYFRAME_MILLIS = 4_000L
         const val TIMEOUT_MILLIS = 12_000L
     }
 }

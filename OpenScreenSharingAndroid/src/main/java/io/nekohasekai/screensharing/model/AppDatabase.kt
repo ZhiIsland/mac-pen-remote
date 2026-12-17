@@ -35,6 +35,9 @@ interface ComputerDao {
     @Upsert
     fun save(computer: Computer)
 
+    @Query("UPDATE computers SET thumbnail = NULL WHERE thumbnail IS NOT NULL")
+    fun clearThumbnails()
+
     @Query("DELETE FROM computers WHERE id = :id")
     fun delete(id: UUID)
 }

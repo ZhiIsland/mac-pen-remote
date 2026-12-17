@@ -3,6 +3,7 @@ package io.nekohasekai.screensharing.app
 import io.nekohasekai.screensharing.model.AppSettings
 import io.nekohasekai.screensharing.model.SessionQuality
 import io.nekohasekai.screensharing.model.ShortcutAction
+import io.nekohasekai.screensharing.privacy.PrivacyOptions
 import io.nekohasekai.screensharing.session.DisplaySelection
 import io.nekohasekai.screensharing.session.RemotePlatform
 import io.nekohasekai.screensharing.session.ScaleMode
@@ -23,13 +24,15 @@ object AppCommands {
             ShortcutAction.NewConnection -> {
                 false
             }
-            ShortcutAction.Disconnect, ShortcutAction.SyncClipboard, ShortcutAction.ZoomMode, ShortcutAction.CustomizeToolbar,
+            ShortcutAction.Disconnect, ShortcutAction.ZoomMode, ShortcutAction.CustomizeToolbar,
             ShortcutAction.DebugPanel,
             -> {
                 true
             }
+            ShortcutAction.SyncClipboard -> PrivacyOptions.syncAllowed
             ShortcutAction.ReceiveClipboard, ShortcutAction.SendClipboard -> {
-                connected && !controller.clipboardSharing
+                val allowed = if (action == ShortcutAction.ReceiveClipboard) PrivacyOptions.receivesClipboard else PrivacyOptions.sendsClipboard
+                connected && allowed && (!controller.clipboardSharing || !PrivacyOptions.syncAllowed)
             }
             ShortcutAction.ActualSize -> {
                 !controller.pictureMatchesWindow

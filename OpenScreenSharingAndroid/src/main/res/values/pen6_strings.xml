@@ -1,0 +1,28 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="floating_keyboard">Floating keyboard button</string>
+    <string name="keyboard_tip">Tap to type, hold to draft text, or drag to move.</string>
+    <string name="auto_stash">Hide toolbar handle at the edge when idle</string>
+    <string name="radial_menu">Radial pen menu</string>
+    <string name="precision_pen">Precision</string>
+    <string name="precision_on">Precision on · 20%</string>
+    <string name="precision_off">Direct pen input</string>
+    <string name="pen_more">All actions</string>
+    <string name="draft_title">Send text to Mac</string>
+    <string name="draft_button">Draft</string>
+    <string name="draft_send">Send</string>
+    <string name="draft_cancel">Cancel</string>
+    <string name="draft_failed">Check the connection, release modifier keys and exit any password field.</string>
+    <string name="dev_keys">Shortcuts</string>
+    <string name="pen_loupe_scale">Magnification</string>
+    <string name="pen_loupe_delay">Hover delay</string>
+    <string name="pen_pressure_gain">Pressure sensitivity</string>
+    <string name="draft_enter">+ Enter</string>
+    <string name="helper_button">Mac Helper beside keyboard</string>
+    <string name="swipe_displays">Swipe with three fingers to switch displays</string>
+    <string name="pressure_start">Calibrate pressure</string>
+    <string name="pressure_reset">Reset pressure</string>
+    <string name="pressure_light">Draw a light stroke on the grid, then lift the pen.</string>
+    <string name="pressure_heavy">Draw a firmer stroke on the grid, then lift the pen.</string>
+    <string name="pressure_retry">Not enough pressure variation. Try a longer, lighter stroke first.</string>
+    <string name="pressure_done">Pressure range %1$d%% to %2$d%%</string>
+</resources>

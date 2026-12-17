@@ -80,7 +80,7 @@ fun ComputerCard(
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         ) {
-            if (thumbnail != null) {
+            if (thumbnail != null && io.nekohasekai.screensharing.privacy.PrivacyOptions.thumbnails) {
                 ComputerThumbnail(thumbnail, dimmed = availability == ComputerAvailability.Unavailable)
             } else {
                 DeviceIcon(
