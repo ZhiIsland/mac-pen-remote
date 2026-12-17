@@ -233,7 +233,7 @@ func certificate() (tls.Certificate, string, error) {
 		return tls.Certificate{}, "", err
 	}
 	now := time.Now()
-	template := &x509.Certificate{DNSNames: []string{"mac-pen-helper.local"}, SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "Mac Pen Remote"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	template := &x509.Certificate{DNSNames: []string{"mac-pen-helper.local"}, SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "Mac Pen Remote"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(5, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		return tls.Certificate{}, "", err
@@ -247,7 +247,7 @@ func main() {
 	if !input.Scan() {
 		return
 	}
-	var config struct{ Folder string }
+	var config struct{ Folder, Identity string }
 	if json.Unmarshal(input.Bytes(), &config) != nil {
 		return
 	}
@@ -261,22 +261,25 @@ func main() {
 		}
 		defer h.root.Close()
 	}
-	cert, pin, err := certificate()
+	cert, pin, token, identity, err := loadIdentity(config.Identity)
 	if err != nil {
+		fmt.Println(`{"error":"配对凭据无效或证书过期，请在 Pen 菜单撤销旧配对并重新开启。"}`)
 		return
 	}
-	key := make([]byte, 24)
-	if _, err = rand.Read(key); err != nil {
-		return
-	}
-	h.key = base64.RawURLEncoding.EncodeToString(key)
+	h.key = token
 	ln, err := tls.Listen("tcp", ":57682", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		fmt.Println(`{"error":"Cannot bind TCP 57682"}`)
 		return
 	}
 	defer ln.Close()
-	json.NewEncoder(os.Stdout).Encode(object{"pair": "mpr1." + pin + "." + h.key})
+	ready := object{"pair": "mpr1." + pin + "." + h.key}
+	if config.Identity == "" {
+		ready["identity"] = identity
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(ready); err != nil {
+		return
+	}
 	go func() {
 		for input.Scan() {
 			var response object

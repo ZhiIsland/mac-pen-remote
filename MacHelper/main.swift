@@ -56,6 +56,11 @@ final class Helper: NSObject, NSApplicationDelegate {
     private var process: Process?
     private var writer: FileHandle?
     private var code: String?
+    private var pairingWindow: NSWindow?
+    private var resume: Bool {
+        get { UserDefaults.standard.bool(forKey: "resumePairedService") }
+        set { UserDefaults.standard.set(newValue, forKey: "resumePairedService") }
+    }
     private var folder: URL?
     private var apps = [String: URL]()
     private var windows = [String: (NSRunningApplication, AXUIElement)]()
@@ -63,7 +68,7 @@ final class Helper: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.title = "Pen"
         render()
-        start()
+        if resume { launch(automatic: true) } else { start() }
     }
 
     func render() {
@@ -75,11 +80,12 @@ final class Helper: NSObject, NSApplicationDelegate {
         item(code == nil ? "尚未开启连接" : "正在监听 TCP 57682", nil)
         if code != nil {
             item("显示配对码…", #selector(showCode))
-            item("断开所有设备并停止", #selector(stop))
+            item("暂停服务并关闭自动连接", #selector(pauseService))
         } else {
             item("开启连接…", #selector(start))
         }
         menu.addItem(.separator())
+        item("撤销所有配对并停止…", #selector(revokePairing))
         item(folder.map { "共享 · " + $0.lastPathComponent } ?? "未共享文件夹", nil)
         item("选择共享文件夹…", #selector(selectFolder))
         if folder != nil { item("取消文件共享", #selector(clearFolder)) }
@@ -99,8 +105,9 @@ final class Helper: NSObject, NSApplicationDelegate {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "仅选择专用交换目录。已配对的手机可读取、上传及重命名其中的文件。更改后需重新配对。"
-        if panel.runModal() == .OK, let url = panel.url {
+        panel.message = "仅选择专用交换目录。已配对的手机可读取、上传及重命名其中的文件。重新开启后，已配对设备可访问新目录。"
+        panel.begin { [weak self] result in
+            guard let self, result == .OK, let url = panel.url else { return }
             let resolved = url.resolvingSymlinksInPath()
             guard resolved.path != "/", resolved.path != NSHomeDirectory() else { warn("请选择专用子目录"); return }
             stop()
@@ -110,7 +117,22 @@ final class Helper: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func clearFolder() { stop(); folder = nil; render() }
+    @objc func clearFolder() { pauseService(); folder = nil; render() }
+    @objc func pauseService() {
+        resume = false
+        stop()
+    }
+    @objc func revokePairing() {
+        let alert = NSAlert()
+        alert.messageText = "撤销所有设备的配对？"
+        alert.informativeText = "将删除钥匙串中的配对凭据并停止服务。下次开启时须使用新码配对。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "撤销所有配对")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        pauseService()
+        do { try PairingStore.revoke() } catch { warn("服务已暂停，但钥匙串删除失败，请重试。") }
+    }
     @objc func quit() { stop(); NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) { stop() }
 
@@ -123,18 +145,30 @@ final class Helper: NSObject, NSApplicationDelegate {
 
     @objc func showCode() {
         guard let code else { return }
-        let alert = NSAlert()
-        alert.messageText = "Mac Pen Remote 配对"
-        alert.informativeText = """
-        在手机当前连接的 Mac 助手中输入此密钥。请勿分享或截图，任何持有码的设备都可操作此 Mac。停止后密钥立即失效。
-
-        主机  \(Host.current().localizedName ?? "Mac")  ·  TCP 57682
-        """
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 290))
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = pairingWindow {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        // Never nest an app-modal loop inside the main queue handling bridge replies.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 455),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "Mac Pen Remote 配对"
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.sharingType = .none
+        let box = window.contentView!
+        let title = NSTextField(labelWithString: "手机配对  ·  TCP 57682")
+        title.font = .boldSystemFont(ofSize: 18)
+        title.frame = NSRect(x: 24, y: 399, width: 432, height: 30)
+        box.addSubview(title)
+        let hint = NSTextField(wrappingLabelWithString: "凭据保存在本机钥匙串，重启后仍有效。持有码的设备可以控制此 Mac，请勿分享。可在 Pen 菜单撤销所有配对。")
+        hint.frame = NSRect(x: 24, y: 350, width: 432, height: 46)
+        box.addSubview(hint)
         let field = NSTextField(wrappingLabelWithString: code)
         field.isSelectable = true
         field.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
-        field.frame = NSRect(x: 0, y: 0, width: 400, height: 48)
+        field.frame = NSRect(x: 26, y: 53, width: 428, height: 48)
         box.addSubview(field)
         if let filter = CIFilter(name: "CIQRCodeGenerator") {
             filter.setValue(Data(code.utf8), forKey: "inputMessage")
@@ -143,17 +177,27 @@ final class Helper: NSObject, NSApplicationDelegate {
                 let qr = NSImage(size: rep.size)
                 qr.addRepresentation(rep)
                 let block = NSImageView(image: qr)
-                block.frame = NSRect(x: 80, y: 50, width: 240, height: 240)
+                block.frame = NSRect(x: 120, y: 108, width: 240, height: 240)
                 box.addSubview(block)
             }
         }
-        alert.accessoryView = box
-        alert.addButton(withTitle: "关闭")
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        let button = NSButton(title: "关闭", target: self, action: #selector(closeCode))
+        button.frame = NSRect(x: 362, y: 14, width: 96, height: 32)
+        button.keyEquivalent = "\r"
+        box.addSubview(button)
+        pairingWindow = window
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(button)
+    }
+
+    @objc func closeCode() {
+        pairingWindow?.close()
+        pairingWindow = nil
     }
 
     @objc func stop() {
+        closeCode()
         let previous = process
         process = nil
         code = nil
@@ -171,15 +215,22 @@ final class Helper: NSObject, NSApplicationDelegate {
         do { try writer?.write(contentsOf: data) } catch { stop() }
     }
 
-    @objc func start() {
+    @objc func start() { launch(automatic: false) }
+
+    private func launch(automatic: Bool) {
         guard process == nil else { return }
-        let prompt = NSAlert()
-        prompt.messageText = "允许手机连接这台 Mac？"
-        prompt.informativeText = "将在所有网络接口监听 TCP 57682。仅在可信网络开启。配对设备可以启动应用、查看和聚焦窗口、调节音量及锁屏。" + (folder.map { "\n共享目录为 " + $0.path } ?? "\n当前未共享文件。")
-        prompt.addButton(withTitle: "开启并生成配对码")
-        prompt.addButton(withTitle: "取消")
-        NSApp.activate(ignoringOtherApps: true)
-        guard prompt.runModal() == .alertFirstButtonReturn else { return }
+        let saved: String?
+        do { saved = try PairingStore.read() }
+        catch { warn("无法读取钥匙串。请解锁钥匙串后在 Pen 菜单重新开启服务。"); return }
+        if !automatic || saved == nil {
+            let prompt = NSAlert()
+            prompt.messageText = "允许手机连接这台 Mac？"
+            prompt.informativeText = "服务将在所有网络接口监听 TCP 57682，凭据保存在本机钥匙串。登录后自动恢复，文件夹共享除外。配对设备可以启动应用、查看和聚焦窗口、调节音量及锁屏。仅在可信网络开启。" + (folder.map { "\n已配对设备将能访问 " + $0.path } ?? "\n当前未共享文件。")
+            prompt.addButton(withTitle: saved == nil ? "开启并记住配对" : "恢复已配对设备")
+            prompt.addButton(withTitle: "取消")
+            NSApp.activate(ignoringOtherApps: true)
+            guard prompt.runModal() == .alertFirstButtonReturn else { resume = false; return }
+        }
         let child = Process()
         child.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("pen-bridge")
         let input = Pipe(), output = Pipe()
@@ -195,7 +246,7 @@ final class Helper: NSObject, NSApplicationDelegate {
             }
         }
         do { try child.run() } catch { stop(); warn(error.localizedDescription); return }
-        write(["folder":folder?.path ?? ""])
+        write(["folder": folder?.path ?? "", "identity": saved ?? ""])
         DispatchQueue.global().async {
             var pending = Data()
             while true {
@@ -209,9 +260,23 @@ final class Helper: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async {
                         guard child === self.process else { return }
                         if let code = message["pair"] as? String {
+                            if saved == nil {
+                                guard let identity = message["identity"] as? String, !identity.isEmpty else {
+                                    self.stop()
+                                    self.warn("未收到配对凭据，已停止服务。")
+                                    return
+                                }
+                                do { try PairingStore.create(identity) }
+                                catch {
+                                    self.stop()
+                                    self.warn("无法将配对保存到钥匙串，已停止服务。")
+                                    return
+                                }
+                            }
+                            self.resume = true
                             self.code = code
                             self.render()
-                            self.showCode()
+                            if saved == nil { self.showCode() }
                         } else if let error = message["error"] as? String {
                             self.stop()
                             self.warn(error)

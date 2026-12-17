@@ -90,13 +90,17 @@ internal fun MacHelper(controller: SessionController, screenView: RemoteScreenVi
                     Text("Mac Helper", style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = close) { Text("关闭") }
                 }
-                key(linked) {
+                var repairing by remember { mutableStateOf(false) }
+                key(linked, repairing) {
                     HelperPanel(
-                        controller, linked, automatic, context,
+                        controller, if (repairing) null else linked, automatic, context,
+                        initialHost = linked?.host ?: controller.route.host,
+                        repair = { repairing = true },
                         update = { next, auto ->
                             withContext(Dispatchers.IO) {
                                 if (next == null) store.forget() else store.save(next, auto)
                             }
+                            repairing = false
                             connection = next
                             automatic = auto
                         },
@@ -160,13 +164,15 @@ private fun HelperPanel(
     linked: HelperConnection?,
     automatic: Boolean,
     context: Context,
+    initialHost: String,
+    repair: () -> Unit,
     update: suspend (HelperConnection?, Boolean) -> Unit,
     focus: (JSONObject, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var host by remember { mutableStateOf(controller.route.host) }
+    var host by remember { mutableStateOf(initialHost) }
     var code by remember { mutableStateOf("") }
     var page by remember { mutableIntStateOf(0) }
     var path by remember { mutableStateOf(".") }
@@ -188,7 +194,13 @@ private fun HelperPanel(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                message = error.message ?: "连接失败，请检查地址、配对码及 TCP 57682"
+                message = when (error) {
+                    is javax.net.ssl.SSLHandshakeException -> "无法验证 Mac 证书，请核对地址和配对码。确认是自己的 Mac 后再重新配对。"
+                    is java.net.SocketTimeoutException -> "连接超时，请检查网络和 Mac Helper 是否已开启。旧版请先关闭配对码窗口。"
+                    is java.io.EOFException -> "连接已断开，请检查配对码是否有效。"
+                    is java.net.UnknownHostException, is java.net.SocketException -> "无法连接 Mac，请检查地址、网络和 TCP 57682 端口。"
+                    else -> error.message?.takeIf { it.isNotBlank() } ?: "操作失败，请检查 Mac Helper 状态。"
+                }
             } finally {
                 busy = false
             }
@@ -241,7 +253,7 @@ private fun HelperPanel(
     if (message.isNotBlank()) Text(message.take(220), color = MaterialTheme.colorScheme.primary)
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (linked == null) {
-            item { Text("在目标 Mac 打开 Mac Pen Helper，选择开启连接。在可信网络内输入其显示的配对码。每次重新启动或更换共享目录都需重新配对。") }
+            item { Text("在目标 Mac 打开 Mac Pen Helper，选择开启连接。在可信网络内输入其显示的配对码。Helper 1.1 起可记住配对，重启无需再次输入。") }
             item {
                 OutlinedTextField(
                     value = host,
@@ -267,13 +279,18 @@ private fun HelperPanel(
                     run {
                         val server = HelperConnection(host.trim().removeSurrounding("[", "]"), code)
                         server.call("status")
-                        update(server, false)
+                        update(server, automatic)
                     }
-                }) { Text("验证并配对") }
+                }) { Text(if (busy) "正在验证…" else "验证并配对") }
             }
         } else if (page == 0) {
-            item { Text(linked.host + "  ·  TCP 57682") }
-            item { Text(if (status.optBoolean("access")) "辅助功能已授权" else "窗口管理、自动键盘和锁屏需在 Mac 授予辅助功能权限。") }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(linked.host + if (status.has("access") && message.isEmpty()) "  ·  已连接" else "  ·  TCP 57682", Modifier.weight(1f))
+                    TextButton(enabled = !busy, onClick = repair) { Text("重新配对") }
+                }
+            }
+            if (status.has("access")) item { Text(if (status.optBoolean("access")) "辅助功能已授权" else "窗口管理、自动键盘和锁屏需在 Mac 授予辅助功能权限。") }
             item {
                 ListItem(
                     headlineContent = { Text("焦点进入可编辑文本框时弹出键盘") },

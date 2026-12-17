@@ -139,3 +139,21 @@ func TestAuthenticatedTLS(t *testing.T) {
 		b.Close()
 	}
 }
+
+func TestPairingSurvivesRestartAndRotatesOnRevoke(t *testing.T) {
+	_, pin, token, blob, err := loadIdentity("")
+	if err != nil || blob == "" {
+		t.Fatal("create identity")
+	}
+	_, again, restored, _, err := loadIdentity(blob)
+	if err != nil || again != pin || restored != token {
+		t.Fatal("restart changed pairing")
+	}
+	_, replacement, newToken, _, err := loadIdentity("")
+	if err != nil || replacement == pin || newToken == token {
+		t.Fatal("revocation must change both keys")
+	}
+	if _, _, _, _, err = loadIdentity("invalid"); err == nil {
+		t.Fatal("silently replaced a corrupt identity")
+	}
+}

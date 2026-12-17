@@ -27,7 +27,7 @@ private const val FORMAT = Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAF
 private const val MAX_FRAME = 24 * 1024 * 1024
 internal const val MAX_FILE = 16 * 1024 * 1024
 
-/** Each pairing pins one exact, ephemeral server certificate. No public CA fallback. */
+/** Each pairing pins one exact server certificate. No public CA fallback. */
 private class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 
@@ -45,8 +45,8 @@ private class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
 internal class HelperConnection(val host: String, val code: String) {
     private val parts = code.split('.')
     init {
-        require(host.isNotBlank() && host.length <= 255)
-        require(code.matches(Regex("mpr1[.][A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{32}"))) { "Invalid pairing code" }
+        require(host.isNotBlank() && host.length <= 255) { "请输入有效的 Mac 地址" }
+        require(code.matches(Regex("mpr1[.][A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{32}"))) { "配对码格式不正确，请输入完整的 mpr1. 配对码" }
     }
 
     private val tls = SSLContext.getInstance("TLS").apply {

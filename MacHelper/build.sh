@@ -11,14 +11,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Mac Pen Helper</string>
 <key>CFBundleIdentifier</key><string>io.github.zhiisland.macpenremote.helper</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
 <key>LSUIElement</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>同已配对的手机建立加密连接。</string>
 </dict></plist>
 PLIST
 go build -trimpath -o "$app/Contents/MacOS/pen-bridge" ./MacHelper/bridge
-swiftc -O MacHelper/main.swift -o "$app/Contents/MacOS/MacPenHelper"
+swiftc -O MacHelper/main.swift MacHelper/PairingStore.swift -o "$app/Contents/MacOS/MacPenHelper"
 codesign --force --sign - "$app/Contents/MacOS/pen-bridge"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

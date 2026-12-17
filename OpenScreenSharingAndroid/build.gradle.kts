@@ -25,8 +25,8 @@ android {
         applicationId = "io.github.zhiisland.macpenremote"
         minSdk = 24
         targetSdk = 37
-        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 11
-        versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0-pen.11"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 12
+        versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0-pen.12"
         base.archivesName.set("MacPenRemote")
         buildConfigField("boolean", "DEMO", "false")
     }
